@@ -123,6 +123,15 @@ const (
 	MeshModeOpenMVS MeshMode = "openmvs"
 )
 
+// VPSEngine は位置合わせ（VPS）の方式。
+type VPSEngine string
+
+const (
+	VPSEngineAuto     VPSEngine = "auto"
+	VPSEngineCLI      VPSEngine = "cli"
+	VPSEngineResident VPSEngine = "resident"
+)
+
 // Pipeline は外部CLIと復元パラメータの設定。
 type Pipeline struct {
 	ColmapBin         string
@@ -158,6 +167,12 @@ type Pipeline struct {
 	// NumThreads は外部CLIに使わせるスレッド数。0 は「CLI の既定（全コア）」。
 	// Kubernetes で CPU limit を掛けるときは limit と同じ数にする（多すぎると性能が落ちる）。
 	NumThreads int
+
+	// VPSEngine は位置合わせ（VPS）の方式。auto は常駐版（pycolmap）を使い、起動できなければ CLI に戻す。
+	// cli は COLMAP の CLI だけ（1 回ごとに起動。地図 60 枚で約 40 秒）、resident は常駐版だけ。
+	VPSEngine VPSEngine
+	// VPSPython は常駐版を動かす Python（pycolmap・numpy・Pillow が入っていること）。
+	VPSPython string
 
 	// SplatIterations は OpenSplat の学習反復回数（-n）。CPU は GPU の約100倍遅いので控えめにする。
 	SplatIterations int
@@ -241,6 +256,8 @@ func readPipeline(r *reader) Pipeline {
 		ColmapUseGPU:           r.boolean("COLMAP_USE_GPU", false),
 		ColmapMaxImageSize:     r.integer("COLMAP_MAX_IMAGE_SIZE", 1600),
 		NumThreads:             r.integer("NUM_THREADS", 0),
+		VPSEngine:              VPSEngine(r.str("VPS_ENGINE", string(VPSEngineAuto))),
+		VPSPython:              r.str("VPS_PYTHON", "python3"),
 		SplatIterations:        r.integer("SPLAT_ITERATIONS", 1000),
 		SplatDownscale:         r.float("SPLAT_DOWNSCALE", 2),
 		SplatForceCPU:          r.boolean("SPLAT_FORCE_CPU", true),
@@ -374,6 +391,11 @@ func (p Pipeline) validate() []string {
 	}
 	if p.NumThreads < 0 {
 		add("NUM_THREADS は0以上にしてください（0 は自動）")
+	}
+	switch p.VPSEngine {
+	case VPSEngineAuto, VPSEngineCLI, VPSEngineResident:
+	default:
+		add("VPS_ENGINE は auto / cli / resident のいずれかにしてください（現在: %q）", p.VPSEngine)
 	}
 	for name, d := range map[string]time.Duration{
 		"SFM_TIMEOUT": p.SfMTimeout, "MVS_TIMEOUT": p.MVSTimeout, "MESH_TIMEOUT": p.MeshTimeout,

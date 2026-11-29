@@ -1,0 +1,5 @@
+# 常駐の位置合わせ（vpsd.py）が使う Python のパッケージ。worker のイメージで /opt/vpsd に入れる。
+# pycolmap は COLMAP と同じ版にする（地図の DB と SIFT の実装をそろえる）。
+pycolmap==4.2.1
+numpy==2.5.5
+pillow==13.0.0

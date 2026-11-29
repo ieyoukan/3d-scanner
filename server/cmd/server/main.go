@@ -131,6 +131,13 @@ func runWorker(ctx context.Context, stop context.CancelFunc, cfg config.Config, 
 		log.Warn("一時ファイルを片付けられません", "error", err.Error())
 	}
 	localizer := vps.New(cfg.Pipeline, runner, root, log)
+	// 常駐版（pycolmap）。地図を読んだままにし、1 回ごとに COLMAP を起動しない（地図 60 枚で約 40 秒 → 数秒）。
+	if cfg.Pipeline.VPSEngine != config.VPSEngineCLI {
+		localizer.Resident = vps.NewResident(cfg.Pipeline.VPSPython, cfg.Pipeline.NumThreads, log)
+		localizer.OnlyResident = cfg.Pipeline.VPSEngine == config.VPSEngineResident
+		defer localizer.Resident.Close()
+		go localizer.Resident.Warm()
+	}
 
 	var handler http.Handler
 	if cfg.Role == config.RoleWorker {

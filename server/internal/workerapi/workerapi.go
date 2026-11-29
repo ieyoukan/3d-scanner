@@ -46,6 +46,9 @@ type localizeRequest struct {
 	Height int    `json:"height"`
 	// Near は手がかり（無ければ地図全体と突き合わせる）。
 	Near *nearHint `json:"near,omitempty"`
+	// Camera は写真の画角（分かっていれば）、Engine は方式の指定（空ならワーカーに任せる）。
+	Camera *reconstruction.Intrinsics `json:"camera,omitempty"`
+	Engine string                     `json:"engine,omitempty"`
 }
 
 type nearHint struct {
@@ -62,6 +65,7 @@ type localizeResult struct {
 	Matches        int                        `json:"matches"`
 	ComparedImages int                        `json:"comparedImages"`
 	MapImages      int                        `json:"mapImages"`
+	Engine         string                     `json:"engine,omitempty"`
 }
 
 type errorBody struct {
@@ -166,7 +170,7 @@ func (s *Server) handleLocalize(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, http.StatusBadRequest, "bad_path")
 		return
 	}
-	q := vps.Query{Path: filepath.Join(s.root.TempDir(), rel), Width: req.Width, Height: req.Height}
+	q := vps.Query{Path: filepath.Join(s.root.TempDir(), rel), Width: req.Width, Height: req.Height, Camera: req.Camera, Engine: req.Engine}
 	if n := req.Near; n != nil {
 		q.Near = &vps.Near{Position: n.Position, Forward: n.Forward}
 	}
@@ -178,7 +182,7 @@ func (s *Server) handleLocalize(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, localizeResult{
 		Localized: out.Localized, Position: out.Position, Forward: out.Forward, Down: out.Down, Camera: out.Camera,
 		Matches:        out.Matches,
-		ComparedImages: out.ComparedImages, MapImages: out.MapImages,
+		ComparedImages: out.ComparedImages, MapImages: out.MapImages, Engine: out.Engine,
 	})
 }
 
@@ -279,7 +283,7 @@ func (c *Client) Localize(ctx context.Context, m *workspace.Scan, q vps.Query) (
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return vps.Result{}, fmt.Errorf("位置合わせの写真が一時ディレクトリの外にあります: %s", q.Path)
 	}
-	req := localizeRequest{Path: rel, Width: q.Width, Height: q.Height}
+	req := localizeRequest{Path: rel, Width: q.Width, Height: q.Height, Camera: q.Camera, Engine: q.Engine}
 	if n := q.Near; n != nil {
 		req.Near = &nearHint{Position: n.Position, Forward: n.Forward}
 	}
@@ -290,7 +294,7 @@ func (c *Client) Localize(ctx context.Context, m *workspace.Scan, q vps.Query) (
 	return vps.Result{
 		Localized: out.Localized, Position: out.Position, Forward: out.Forward, Down: out.Down, Camera: out.Camera,
 		Matches:        out.Matches,
-		ComparedImages: out.ComparedImages, MapImages: out.MapImages,
+		ComparedImages: out.ComparedImages, MapImages: out.MapImages, Engine: out.Engine,
 	}, nil
 }
 

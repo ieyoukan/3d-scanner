@@ -887,6 +887,8 @@ type localizeResponse struct {
 	ComparedImages int   `json:"comparedImages"`
 	MapImages      int   `json:"mapImages"`
 	DurationMs     int64 `json:"durationMs"`
+	// Engine は使った方式（cli・resident）。
+	Engine string `json:"engine,omitempty"`
 	// Message はそのまま画面に出せる説明。
 	Message string `json:"message"`
 }
@@ -906,6 +908,8 @@ type cameraResponse struct {
 //
 // 手がかり ?near=x,y,z&facing=x,y,z（地図の座標系の、前回分かったカメラの位置と、いまのレンズの向き）を
 // 付けると、その近くの地図の写真とだけ突き合わせる（数倍速いが、手がかりが外れていると見つからない）。
+// ?camera=fx,fy,cx,cy で写真の画角（画素）を渡せる（AR のカメラ。常駐版は焦点距離を推定しなくて済む）。
+// ?engine=cli|resident で方式を選べる（比べるため。ふだんは付けない）。
 //
 // 処理には10〜数十秒かかる（COLMAP で特徴抽出・マッチング・登録を行う）。202 で受けて後から
 // 問い合わせる形にしないのは、結果を残す必要がなく、1枚ぶんなら前段の時間制限（約100秒）に収まるため。
@@ -923,9 +927,20 @@ func (s *Server) handleLocalize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "multipart/form-data で送信してください。")
 		return
 	}
-	near, ok := parseNear(r.URL.Query())
+	query := r.URL.Query()
+	near, ok := parseNear(query)
 	if !ok {
 		writeError(w, http.StatusBadRequest, "bad_hint", "位置合わせの手がかり（near・facing）の形式が正しくありません。")
+		return
+	}
+	camera, ok := parseCamera(query.Get("camera"))
+	if !ok {
+		writeError(w, http.StatusBadRequest, "bad_camera", "画角（camera=fx,fy,cx,cy）の形式が正しくありません。")
+		return
+	}
+	engine := query.Get("engine")
+	if engine != "" && engine != vps.EngineCLI && engine != vps.EngineResident {
+		writeError(w, http.StatusBadRequest, "bad_engine", "位置合わせの方式（engine）は cli か resident にしてください。")
 		return
 	}
 	tmp, err := s.root.NewTemp("query-")
@@ -962,8 +977,12 @@ func (s *Server) handleLocalize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	start := time.Now()
+	if camera != nil {
+		camera.Width, camera.Height = frame.Width, frame.Height
+	}
 	out, err := s.localizer.Localize(r.Context(), ws, vps.Query{
 		Path: filepath.Join(tmp, frame.FileName), Width: frame.Width, Height: frame.Height, Near: near,
+		Camera: camera, Engine: engine,
 	})
 	elapsed := time.Since(start)
 	switch {
@@ -989,7 +1008,7 @@ func (s *Server) handleLocalize(w http.ResponseWriter, r *http.Request) {
 
 	resp := localizeResponse{
 		Localized: out.Localized, Matches: out.Matches, ComparedImages: out.ComparedImages,
-		MapImages: out.MapImages, DurationMs: elapsed.Milliseconds(),
+		MapImages: out.MapImages, DurationMs: elapsed.Milliseconds(), Engine: out.Engine,
 	}
 	if out.Localized {
 		resp.Position, resp.Forward, resp.Down = &out.Position, &out.Forward, &out.Down
@@ -1001,7 +1020,7 @@ func (s *Server) handleLocalize(w http.ResponseWriter, r *http.Request) {
 		resp.Message = "保存した3Dデータと一致する景色が見つかりませんでした。前回撮った部分が写るように向けて、もう一度お試しください。"
 	}
 	s.log.Info("位置合わせ", "scan", d.Scan.ID, "localized", out.Localized, "matches", out.Matches,
-		"compared", out.ComparedImages, "near", near != nil, "duration", elapsed.Round(time.Millisecond))
+		"compared", out.ComparedImages, "near", near != nil, "engine", out.Engine, "duration", elapsed.Round(time.Millisecond))
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -1023,18 +1042,36 @@ func parseNear(q url.Values) (near *vps.Near, ok bool) {
 // parseVec3 は "x,y,z" を読む（有限の数 3 つ）。
 func parseVec3(s string) ([3]float64, bool) {
 	var v [3]float64
+	ok := parseFloats(s, v[:])
+	return v, ok
+}
+
+// parseCamera は画角 "fx,fy,cx,cy"（画素）を読む。空なら nil。焦点距離は正の数。
+func parseCamera(s string) (*reconstruction.Intrinsics, bool) {
+	if s == "" {
+		return nil, true
+	}
+	var v [4]float64
+	if !parseFloats(s, v[:]) || v[0] <= 0 || v[1] <= 0 {
+		return nil, false
+	}
+	return &reconstruction.Intrinsics{Fx: v[0], Fy: v[1], Cx: v[2], Cy: v[3]}, true
+}
+
+// parseFloats は "a,b,..." を out の数だけ読む（有限の数）。
+func parseFloats(s string, out []float64) bool {
 	parts := strings.Split(s, ",")
-	if len(parts) != 3 {
-		return v, false
+	if len(parts) != len(out) {
+		return false
 	}
 	for i, part := range parts {
 		x, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
 		if err != nil || math.IsNaN(x) || math.IsInf(x, 0) {
-			return v, false
+			return false
 		}
-		v[i] = x
+		out[i] = x
 	}
-	return v, true
+	return true
 }
 
 // ---------------------------------------------------------------------------

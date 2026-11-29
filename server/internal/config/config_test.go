@@ -84,11 +84,12 @@ func TestLoadReportsAllProblemsAtOnce(t *testing.T) {
 		"RETENTION":        "1day", // Go の時間表記でない
 		"MESH_MODE":        "fancy",
 		"SPLAT_ITERATIONS": "0",
+		"VPS_ENGINE":       "gpu",
 	}))
 	if err == nil {
 		t.Fatal("不正な設定でエラーにならない")
 	}
-	for _, want := range []string{"DATABASE_URL", "MIN_IMAGES", "MAX_IMAGES", "RETENTION", "MESH_MODE", "SPLAT_ITERATIONS"} {
+	for _, want := range []string{"DATABASE_URL", "MIN_IMAGES", "MAX_IMAGES", "RETENTION", "MESH_MODE", "SPLAT_ITERATIONS", "VPS_ENGINE"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("エラーに %s の指摘が無い:\n%v", want, err)
 		}
