@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/ieyoukan/3d-scanner/server/internal/reconstruction"
 )
 
 // TestHelperVpsd は偽の vpsd.py（テストの中から別プロセスとして起動する）。VPSD_FAKE で振る舞いを決める:
@@ -49,6 +52,17 @@ func TestHelperVpsd(t *testing.T) {
 		fmt.Println(string(b))
 	}
 	os.Exit(0)
+}
+
+// TestResidentRequestJSON: vpsd.py は小文字の項目名で読む（Go の既定の大文字の名前だと KeyError になった）。
+func TestResidentRequestJSON(t *testing.T) {
+	b, _ := json.Marshal(residentRequest{Camera: &reconstruction.Intrinsics{Width: 720, Height: 1600, Fx: 1089, Fy: 1089, Cx: 360, Cy: 800},
+		Near: &residentNear{Position: [3]float64{1, 2, 3}}})
+	for _, want := range []string{`"camera":{"width":720,"height":1600,"fx":1089,"fy":1089,"cx":360,"cy":800}`, `"near":{"position":[1,2,3]`, `"maxImageSize"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("依頼の JSON に %s が無い: %s", want, b)
+		}
+	}
 }
 
 func fakeResident(mode string) *Resident {
@@ -156,6 +170,7 @@ func TestResidentWithRealPycolmap(t *testing.T) {
 		t.Fatalf("手がかり無し = %+v, %v", full, err)
 	}
 	req.Near = &residentNear{Position: full.Position, Forward: full.Forward}
+	req.Camera = &reconstruction.Intrinsics{Width: full.Camera.Width, Height: full.Camera.Height, Fx: full.Camera.Fx, Fy: full.Camera.Fy, Cx: full.Camera.Cx, Cy: full.Camera.Cy}
 	near, err := r.call(ctx, req)
 	if err != nil || !near.Localized || near.ComparedImages != 6 {
 		t.Fatalf("手がかり付き = %+v, %v", near, err)

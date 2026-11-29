@@ -323,9 +323,12 @@ type Camera struct {
 
 // Intrinsics は焦点距離（画素）と画像の中心（主点、画素）。歪みは含まない。
 type Intrinsics struct {
-	Width, Height int
-	Fx, Fy        float64
-	Cx, Cy        float64
+	Width  int     `json:"width"`
+	Height int     `json:"height"`
+	Fx     float64 `json:"fx"`
+	Fy     float64 `json:"fy"`
+	Cx     float64 `json:"cx"`
+	Cy     float64 `json:"cy"`
 }
 
 // Intrinsics はカメラの焦点距離と主点を返す。知らないモデルなら ok=false。
