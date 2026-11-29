@@ -151,6 +151,8 @@ export async function startAr(opts: {
   reference?: ArReference;
   /** 風景モード: 歩きながら空間を撮る。 */
   scene?: boolean;
+  /** 写真が 1 枚できるたびに呼ぶ（撮りながら作る）。 */
+  onFrame?: (frame: Frame) => void;
 }): Promise<ArController> {
   const xr = navigator.xr;
   if (!xr) throw new Error('この端末では AR を使えません。');
@@ -263,7 +265,9 @@ export async function startAr(opts: {
   let interval = sceneMode ? 1 : 1 / framesPerSecond;
   let picker = BestPerWindow.every(interval);
   const key = (w: number) => stage * 1_000_000 + w;
-  const collector = new FrameCollector(null, () => {
+  const collector = new FrameCollector(null, (frame) => {
+    // 撮りながら作る: できた写真を 1 枚ずつ渡す。
+    opts.onFrame?.(frame);
     if (collector.frames.length >= room && room >= 2) {
       const { kept, dropped } = thinPairs(collector.sorted());
       dropped.forEach(releaseFrame);

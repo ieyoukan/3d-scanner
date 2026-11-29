@@ -55,7 +55,13 @@ export interface LiveRecording {
  */
 export function startLiveRecording(
   video: HTMLVideoElement,
-  opts: { room: number; onProgress: (p: LiveProgress) => void; encode?: FrameEncoding },
+  opts: {
+    room: number;
+    onProgress: (p: LiveProgress) => void;
+    encode?: FrameEncoding;
+    /** 写真が 1 枚できるたびに呼ぶ（撮りながら作る）。 */
+    onFrame?: (frame: Frame) => void;
+  },
 ): LiveRecording {
   const room = Math.max(1, opts.room);
   const scorer = makeScorer(video);
@@ -73,7 +79,9 @@ export function startLiveRecording(
 
   const report = () => opts.onProgress({ elapsed, picked: collector.frames.length, intervalSec });
 
-  const collector = new FrameCollector(video, () => {
+  const collector = new FrameCollector(video, (frame) => {
+    // 撮りながら作る: できた写真を 1 枚ずつ渡す（上限で間引く前に。プレビューなので間引かれた写真も使ってよい）。
+    opts.onFrame?.(frame);
     if (collector.frames.length >= room && room >= 2) {
       // 上限に達した。2枚ずつ組にしてくっきりした方を残し、以後は区間を倍にする。
       const { kept, dropped } = thinPairs(collector.sorted());

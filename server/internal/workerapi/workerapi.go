@@ -91,7 +91,12 @@ type Server struct {
 	info      httpapi.PipelineInfo
 	ready     func(context.Context) error
 	log       *slog.Logger
+	// live は撮りながら作るの係（nil なら知らせを受け取っても何もしない）。
+	live httpapi.LiveNotifier
 }
+
+// SetLive は撮りながら作るの係を渡す。
+func (s *Server) SetLive(n httpapi.LiveNotifier) { s.live = n }
 
 // NewServer は内部用 HTTP を作る。ready は /readyz で呼ぶ確認（DB に届くか等）。
 func NewServer(js Jobs, loc httpapi.Localizer, root *workspace.Root, info httpapi.PipelineInfo,
@@ -118,6 +123,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /internal/info", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, s.info) })
 	mux.HandleFunc("POST /internal/notify", func(w http.ResponseWriter, _ *http.Request) {
 		s.jobs.Notify()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /internal/live/{id}/notify", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := s.root.Live(r.PathValue("id")); err != nil {
+			writeCode(w, http.StatusNotFound, "not_found")
+			return
+		}
+		if s.live != nil {
+			s.live.NotifyLive(r.PathValue("id"))
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /internal/scans/{id}/splat", s.handleSplat)
@@ -257,6 +272,18 @@ func (c *Client) Notify() {
 		defer cancel()
 		if err := c.do(ctx, http.MethodPost, "/internal/notify", nil, nil); err != nil {
 			c.log.Warn("ワーカーを起こせませんでした（定期的な確認で拾われます）", "error", err)
+		}
+	}()
+}
+
+// NotifyLive は撮りながら作るの写真が届いたことをワーカーに知らせる。待たない（届かなくても、ワーカーは
+// 15 秒ごとに、まだ足していない写真のある作業場所を拾い直す）。
+func (c *Client) NotifyLive(id string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := c.do(ctx, http.MethodPost, "/internal/live/"+id+"/notify", nil, nil); err != nil {
+			c.log.Warn("撮りながら作るの写真が届いたことをワーカーに知らせられませんでした", "error", err)
 		}
 	}()
 }

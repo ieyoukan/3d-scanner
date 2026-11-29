@@ -158,3 +158,47 @@ export async function saveArLog(log: unknown): Promise<string> {
   );
   return ((await res.json()) as { id: string }).id;
 }
+
+/** 撮りながら作るの状態（GET /api/live/:id）。 */
+export interface LiveStatus {
+  /** 届いた写真、地図に入った写真の枚数、3D 点の数。 */
+  images: number;
+  registered: number;
+  points: number;
+  /** 点群の版（育つたびに 1 増える）。 */
+  version: number;
+  /** 地図を育てている最中。 */
+  working: boolean;
+  /** 直近の 1 回にかかった秒数。 */
+  seconds: number;
+  error?: string;
+}
+
+/** 撮りながら作るの作業場所を作る。 */
+export async function createLive(): Promise<{ id: string; maxImages: number }> {
+  const res = await ensureOk(await fetch('/api/live', { method: 'POST' }));
+  return (await res.json()) as { id: string; maxImages: number };
+}
+
+/** 撮りながら作るに写真を足す。届いた枚数が返る。 */
+export async function addLiveFrames(id: string, images: Blob[], signal?: AbortSignal): Promise<number> {
+  const form = new FormData();
+  images.forEach((b, i) => form.append('images', b, `live_${i}.jpg`));
+  const res = await ensureOk(await fetch(`/api/live/${encodeURIComponent(id)}/frames`, { method: 'POST', body: form, signal }));
+  return ((await res.json()) as { images: number }).images;
+}
+
+export async function fetchLiveStatus(id: string, signal?: AbortSignal): Promise<LiveStatus> {
+  const res = await ensureOk(await fetch(`/api/live/${encodeURIComponent(id)}`, { signal }));
+  return (await res.json()) as LiveStatus;
+}
+
+export async function fetchLivePoints(id: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const res = await ensureOk(await fetch(`/api/live/${encodeURIComponent(id)}/points`, { signal }));
+  return res.arrayBuffer();
+}
+
+/** 撮りながら作るの作業場所を消す（画面を閉じるときにも届くよう keepalive）。失敗しても構わない（30 分で消える）。 */
+export function deleteLive(id: string): void {
+  void fetch(`/api/live/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+}

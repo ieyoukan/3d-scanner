@@ -27,6 +27,7 @@ import (
 	"github.com/ieyoukan/3d-scanner/server/internal/config"
 	"github.com/ieyoukan/3d-scanner/server/internal/httpapi"
 	"github.com/ieyoukan/3d-scanner/server/internal/jobs"
+	"github.com/ieyoukan/3d-scanner/server/internal/live"
 	"github.com/ieyoukan/3d-scanner/server/internal/reconstruction"
 	"github.com/ieyoukan/3d-scanner/server/internal/store"
 	"github.com/ieyoukan/3d-scanner/server/internal/vps"
@@ -91,6 +92,7 @@ func runAPI(ctx context.Context, cfg config.Config, root *workspace.Root, pg *st
 	worker := workerapi.NewClient(cfg.WorkerURL, root, fallback, log)
 	api := httpapi.New(cfg, pg, root, worker, worker, fallback, log)
 	api.SetPipelineInfoSource(worker.PipelineInfo)
+	api.SetLive(worker)
 	return serve(ctx, httpapi.NewHTTPServer(cfg.ListenAddr, api.Handler()), nil, log)
 }
 
@@ -139,12 +141,27 @@ func runWorker(ctx context.Context, stop context.CancelFunc, cfg config.Config, 
 		go localizer.Resident.Warm()
 	}
 
+	// 撮りながら作る（ライブの SfM）。常駐版の位置合わせと同じ Python（pycolmap）を使う。
+	var liveMgr *live.Manager
+	if cfg.Pipeline.VPSEngine != config.VPSEngineCLI {
+		liveMgr = live.New(root, cfg.Pipeline.VPSPython, cfg.Pipeline.NumThreads, cfg.Pipeline.ColmapMaxImageSize, log)
+		wg.Go(func() { liveMgr.Run(ctx) })
+	}
+
 	var handler http.Handler
 	if cfg.Role == config.RoleWorker {
 		// API の Pod からの頼みごとだけを受ける（クラスタの外には出さない）。
-		handler = workerapi.NewServer(svc, localizer, root, info, pg.Ping, log).Handler()
+		ws := workerapi.NewServer(svc, localizer, root, info, pg.Ping, log)
+		if liveMgr != nil {
+			ws.SetLive(liveMgr)
+		}
+		handler = ws.Handler()
 	} else {
-		handler = httpapi.New(cfg, pg, root, svc, localizer, info, log).Handler()
+		api := httpapi.New(cfg, pg, root, svc, localizer, info, log)
+		if liveMgr != nil {
+			api.SetLive(liveMgr)
+		}
+		handler = api.Handler()
 	}
 	err = serve(ctx, httpapi.NewHTTPServer(cfg.ListenAddr, handler), func() {
 		stop()

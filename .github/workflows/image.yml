@@ -37,9 +37,12 @@ permissions:
   # GHCR へ push するための権限。このワークフローにだけ与える。
   packages: write
 
+# main への push は取り消さずに順番に動かす。取り消すと、次の実行は「直前のコミットからの差分」しか見ないので、
+# 取り消された実行で作るはずだったイメージ（例: server だけ直したコミットの api・worker）が作られないまま残る
+# （2026-11-29 に実際に起きた）。Pull Request は新しいコミットが来たら古い確認を取り消してよい。
 concurrency:
   group: image-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

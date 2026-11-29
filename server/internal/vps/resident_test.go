@@ -33,7 +33,10 @@ func TestHelperVpsd(t *testing.T) {
 	fmt.Println(`{"ready": true, "pycolmap": "fake"}`)
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
-		var req residentRequest
+		var req struct {
+			ID int64 `json:"id"`
+			residentRequest
+		}
 		json.Unmarshal(sc.Bytes(), &req)
 		switch mode {
 		case "hang":
@@ -67,8 +70,8 @@ func TestResidentRequestJSON(t *testing.T) {
 
 func fakeResident(mode string) *Resident {
 	r := NewResident("unused", 2, nil)
-	r.env = append(r.env, "VPSD_FAKE="+mode)
-	r.command = func() *exec.Cmd { return exec.Command(os.Args[0], "-test.run=^TestHelperVpsd$") }
+	r.p.Env = append(r.p.Env, "VPSD_FAKE="+mode)
+	r.p.Command = func() *exec.Cmd { return exec.Command(os.Args[0], "-test.run=^TestHelperVpsd$") }
 	return r
 }
 
@@ -130,7 +133,7 @@ func TestLocalizeResidentTimeoutAndCrash(t *testing.T) {
 	if _, err := l.Localize(context.Background(), ws, q); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("答えないとき = %v, want ErrTimeout", err)
 	}
-	if l.Resident.proc != nil {
+	if l.Resident.p.Running() {
 		t.Fatal("時間切れの後もプロセスが残っている")
 	}
 

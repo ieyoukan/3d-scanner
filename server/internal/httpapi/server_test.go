@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1052,4 +1053,89 @@ func TestSaveArLog(t *testing.T) {
 	big := `{"x":"` + strings.Repeat("a", maxArLogBytes) + `"}`
 	wantError(t, e.do("POST", "/api/ar-logs", strings.NewReader(big), json), http.StatusRequestEntityTooLarge, "too_large")
 	wantError(t, e.do("POST", "/api/ar-logs", strings.NewReader(`{}`), json, header("Origin", "https://evil.example")), http.StatusForbidden, "cross_origin")
+}
+
+type fakeLiveNotifier struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (f *fakeLiveNotifier) NotifyLive(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ids = append(f.ids, id)
+}
+
+// liveBody は写真 n 枚を項目 "images" に入れたボディ。
+func liveBody(t *testing.T, n int, seed uint8) (io.Reader, func(*http.Request)) {
+	t.Helper()
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	for i := 0; i < n; i++ {
+		fw, _ := w.CreateFormFile("images", fmt.Sprintf("live_%d.jpg", i))
+		fw.Write(photo(t, seed+uint8(i)))
+	}
+	w.Close()
+	return &body, header("Content-Type", w.FormDataContentType())
+}
+
+func TestLive(t *testing.T) {
+	e := newTestEnv(t, nil)
+	// 使えるようにしていなければ 503。
+	wantError(t, e.do("POST", "/api/live", nil), http.StatusServiceUnavailable, "live_unavailable")
+
+	notifier := &fakeLiveNotifier{}
+	e.server.SetLive(notifier)
+	rec := e.do("POST", "/api/live", nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("作る = %d %s", rec.Code, rec.Body.String())
+	}
+	id := decode[map[string]any](t, rec)["id"].(string)
+
+	// 写真を足すたびに、続きの番号で置き、ワーカーに知らせる。
+	for i, n := range []int{2, 3} {
+		body, ct := liveBody(t, n, uint8(10*i+1))
+		rec := e.do("POST", "/api/live/"+id+"/frames", body, ct)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("足す = %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	l, _ := e.server.root.Live(id)
+	if _, err := os.Stat(filepath.Join(l.ImagesDir(), "frame_0005.jpg")); err != nil || l.NumImages() != 5 {
+		t.Fatalf("写真 %d 枚、5 枚目: %v", l.NumImages(), err)
+	}
+	if len(notifier.ids) != 2 || notifier.ids[0] != id {
+		t.Fatalf("知らせ = %v", notifier.ids)
+	}
+
+	// 状態: ワーカーが書いた status.json に、届いた枚数を足して返す。
+	os.WriteFile(l.StatusPath(), []byte(`{"registered":4,"points":1234,"version":2,"processed":3}`), 0o640)
+	st := decode[map[string]any](t, e.do("GET", "/api/live/"+id, nil))
+	if st["images"] != float64(5) || st["registered"] != float64(4) || st["version"] != float64(2) {
+		t.Fatalf("状態 = %v", st)
+	}
+
+	// 点群: まだ無ければ 404、あればそのまま返す。
+	wantError(t, e.do("GET", "/api/live/"+id+"/points", nil), http.StatusNotFound, "not_ready")
+	os.WriteFile(l.PointsPath(), []byte("LIVE...."), 0o640)
+	if rec := e.do("GET", "/api/live/"+id+"/points", nil); rec.Code != 200 || rec.Body.String() != "LIVE...." {
+		t.Fatalf("点群 = %d %q", rec.Code, rec.Body.String())
+	}
+
+	// 別のサイトからは足せない。消したら無い。
+	body, ct := liveBody(t, 1, 99)
+	wantError(t, e.do("POST", "/api/live/"+id+"/frames", body, ct, header("Origin", "https://evil.example")), http.StatusForbidden, "cross_origin")
+	if rec := e.do("DELETE", "/api/live/"+id, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("消す = %d", rec.Code)
+	}
+	wantError(t, e.do("GET", "/api/live/"+id, nil), http.StatusNotFound, "not_found")
+	wantError(t, e.do("GET", "/api/live/not-a-uuid", nil), http.StatusNotFound, "not_found")
+
+	// 同時に作れる数を超えたら 429。
+	for i := 0; i < maxLiveSessions; i++ {
+		if rec := e.do("POST", "/api/live", nil); rec.Code != http.StatusCreated {
+			t.Fatalf("%d 個目 = %d", i+1, rec.Code)
+		}
+	}
+	wantError(t, e.do("POST", "/api/live", nil), http.StatusTooManyRequests, "too_many_live")
 }

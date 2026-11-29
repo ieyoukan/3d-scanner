@@ -322,3 +322,32 @@ func TestSaveArLogKeepsTheNewest(t *testing.T) {
 		t.Fatalf("最新の記録の中身 = %q", b)
 	}
 }
+
+func TestLive(t *testing.T) {
+	root, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Live("../etc"); !errors.Is(err, ErrOutsideRoot) {
+		t.Fatalf("UUID でない ID = %v", err)
+	}
+	id, _ := scan.NewID()
+	l, _ := root.Live(id)
+	if l.Exists() || l.NumImages() != 0 {
+		t.Fatal("作る前からある")
+	}
+	if err := l.Create(); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(l.ImagesDir(), "frame_0001.jpg"), []byte("x"), 0o640)
+	os.WriteFile(filepath.Join(l.ImagesDir(), "frame_0002.part"), []byte("x"), 0o640) // 受け取り途中
+	if !l.Exists() || l.NumImages() != 1 || l.ID() != id || l.LastActivity().IsZero() {
+		t.Fatalf("作った後: exists=%v images=%d id=%s", l.Exists(), l.NumImages(), l.ID())
+	}
+	if ids, _ := root.ListLive(); len(ids) != 1 || ids[0] != id {
+		t.Fatalf("ListLive = %v", ids)
+	}
+	if err := l.Remove(); err != nil || l.Exists() {
+		t.Fatalf("消した後: %v", err)
+	}
+}
