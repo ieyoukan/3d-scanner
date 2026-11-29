@@ -35,19 +35,22 @@ func (f *fakeJobs) Remove(_ context.Context, id string) (jobs.Removal, error) {
 }
 
 type fakeLocalizer struct {
-	gotPath string
-	gotNear *vps.Near
-	err     error
+	gotPath  string
+	gotNear  *vps.Near
+	gotQuery vps.Query
+	err      error
 }
 
 func (f *fakeLocalizer) Localize(_ context.Context, m *workspace.Scan, q vps.Query) (vps.Result, error) {
 	f.gotPath = q.Path
 	f.gotNear = q.Near
+	f.gotQuery = q
 	if f.err != nil {
 		return vps.Result{}, f.err
 	}
 	return vps.Result{Localized: true, Position: [3]float64{1, 2, 3}, Forward: [3]float64{0, 0, 1}, Down: [3]float64{0, 1, 0},
-		Camera: &reconstruction.Intrinsics{Width: 720, Height: 1600, Fx: 1200, Fy: 1200, Cx: 360, Cy: 800}, Matches: 42, MapImages: 9}, nil
+		Camera: &reconstruction.Intrinsics{Width: 720, Height: 1600, Fx: 1200, Fy: 1200, Cx: 360, Cy: 800}, Matches: 42, MapImages: 9,
+		Engine: vps.EngineResident}, nil
 }
 
 // pair は、同じ PVC を共有する API（クライアント）とワーカー（サーバー）を作る。
@@ -103,6 +106,12 @@ func TestClientServerRoundTrip(t *testing.T) {
 	}
 	if fl.gotNear == nil || *fl.gotNear != *near {
 		t.Errorf("ワーカーが受け取った手がかり = %+v, want %+v", fl.gotNear, near)
+	}
+	// 画角と方式もワーカーに伝わり、使った方式が返る。
+	cam := &reconstruction.Intrinsics{Width: 10, Height: 20, Fx: 9, Fy: 9, Cx: 5, Cy: 10}
+	out, err = c.Localize(ctx, ws, vps.Query{Path: photo, Width: 10, Height: 20, Camera: cam, Engine: vps.EngineCLI})
+	if err != nil || out.Engine != vps.EngineResident || fl.gotQuery.Engine != vps.EngineCLI || fl.gotQuery.Camera == nil || *fl.gotQuery.Camera != *cam {
+		t.Errorf("Localize（画角・方式）= %+v, %v / ワーカーが受け取ったもの %+v", out, err, fl.gotQuery)
 	}
 	fl.err = vps.ErrBusy
 	if _, err := c.Localize(ctx, ws, vps.Query{Path: photo}); !errors.Is(err, vps.ErrBusy) {

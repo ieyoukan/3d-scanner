@@ -24,3 +24,6 @@ coverage/
 
 # 手元だけの compose 上書き設定
 docker-compose.override.yml
+
+# Python（常駐の位置合わせ vpsd.py を手元で確かめたときにできる）
+__pycache__/

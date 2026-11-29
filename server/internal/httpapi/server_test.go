@@ -857,6 +857,22 @@ func TestLocalize(t *testing.T) {
 	if n := loc.got.Near; n == nil || n.Position != [3]float64{1.5, -2, 0.25} || n.Forward != [3]float64{0, 0, 1} {
 		t.Fatalf("渡った手がかり = %+v", n)
 	}
+	// 画角と方式も渡る。画角の寸法は受け取った写真の寸法にする。使った方式は応答に出る。
+	loc.result.Engine = vps.EngineResident
+	body, ct = localizeBody(t, 1)
+	rec = e.do("POST", "/api/scans/"+id+"/localize?camera=1089,1089.5,360,800&engine=resident", body, ct)
+	if got := decode[localizeResponse](t, rec); got.Engine != "resident" {
+		t.Fatalf("応答の方式 = %q", got.Engine)
+	}
+	if c := loc.got.Camera; c == nil || c.Fx != 1089 || c.Fy != 1089.5 || c.Cx != 360 || c.Cy != 800 || c.Width != 64 || c.Height != 48 || loc.got.Engine != "resident" {
+		t.Fatalf("渡った画角 = %+v、方式 = %q", c, loc.got.Engine)
+	}
+	for _, bad := range []string{"camera=1,2,3", "camera=0,1,2,3", "camera=a,1,2,3"} {
+		body, ct = localizeBody(t, 1)
+		wantError(t, e.do("POST", "/api/scans/"+id+"/localize?"+bad, body, ct), http.StatusBadRequest, "bad_camera")
+	}
+	body, ct = localizeBody(t, 1)
+	wantError(t, e.do("POST", "/api/scans/"+id+"/localize?engine=gpu", body, ct), http.StatusBadRequest, "bad_engine")
 	for _, bad := range []string{"near=1,2,3", "near=1,2&facing=0,0,1", "near=1,2,x&facing=0,0,1", "near=1,2,3&facing=0,0,0", "near=NaN,0,0&facing=0,0,1"} {
 		body, ct = localizeBody(t, 1)
 		wantError(t, e.do("POST", "/api/scans/"+id+"/localize?"+bad, body, ct), http.StatusBadRequest, "bad_hint")

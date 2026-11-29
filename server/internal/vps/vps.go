@@ -66,7 +66,17 @@ type Query struct {
 	// Near があれば、その近くから同じような向きで撮った地図の写真（NearPairs 枚）とだけ突き合わせる。
 	// 無ければ地図全体から MaxPairs 枚。
 	Near *Near
+	// Camera は写真の画角（分かっていれば。AR のカメラなど）。常駐版だけが使う（焦点距離を推定しなくて済む）。
+	Camera *reconstruction.Intrinsics
+	// Engine は方式の指定（EngineCLI・EngineResident。空なら Localizer に任せる）。比べるときに使う。
+	Engine string
 }
+
+// 位置合わせの方式。
+const (
+	EngineCLI      = "cli"
+	EngineResident = "resident"
+)
 
 // Near は位置合わせの手がかり。地図の座標系で、前回分かったカメラの位置と、いまのレンズの向き。
 type Near struct {
@@ -92,6 +102,8 @@ type Result struct {
 	ComparedImages int
 	// MapImages は地図に入っている写真の枚数。
 	MapImages int
+	// Engine は使った方式（EngineCLI・EngineResident）。
+	Engine string
 }
 
 // Localizer は位置合わせを実行する。同時に1件だけ動かす。
@@ -109,6 +121,9 @@ type Localizer struct {
 	MaxPairs int
 	// NearPairs は手がかり（Query.Near）があるときに突き合わせる枚数。
 	NearPairs int
+	// Resident は常駐版（nil なら CLI だけ）。OnlyResident なら、常駐版を起動できなくても CLI に戻さない。
+	Resident     *Resident
+	OnlyResident bool
 
 	// cached は前回読んだ地図の中身（写真の一覧とカメラ）。同じ地図なら変換（約 1 秒）を省く。
 	// slot を持っている間にだけ触るので、ロックは要らない。
@@ -141,7 +156,7 @@ func New(cfg config.Pipeline, run cmdrun.Runner, root *workspace.Root, log *slog
 // Localize は写真 q を、スキャン m の地図に対して位置合わせする。
 //
 // 出力: 位置が分かれば Localized=true の結果。分からなければ Localized=false（エラーではない）。
-// 副作用: 一時ディレクトリを作って消す。q.Path は一時ディレクトリに移される。
+// 副作用: 一時ディレクトリを作って消す。CLI で位置合わせするときは、q.Path は一時ディレクトリに移される。
 // 失敗条件: 別の位置合わせを処理中（ErrBusy）、時間切れ（ErrTimeout）、COLMAP の異常終了など。
 func (l *Localizer) Localize(ctx context.Context, m *workspace.Scan, q Query) (Result, error) {
 	select {
@@ -156,6 +171,28 @@ func (l *Localizer) Localize(ctx context.Context, m *workspace.Scan, q Query) (R
 
 	runCtx, cancel := context.WithTimeout(ctx, l.Timeout)
 	defer cancel()
+	timedOut := func(err error) error {
+		if err != nil && ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return ErrTimeout
+		}
+		return err
+	}
+
+	switch {
+	case q.Engine == EngineResident || (q.Engine == "" && l.Resident != nil):
+		if l.Resident == nil {
+			return Result{}, errors.New("常駐の位置合わせは使えません（VPS_ENGINE=cli）")
+		}
+		res, err := l.localizeResident(runCtx, m, q)
+		if err == nil || !errors.Is(err, ErrResidentUnavailable) || q.Engine == EngineResident || l.OnlyResident {
+			return res, timedOut(err)
+		}
+		// 常駐版を起動できない（Python や pycolmap が無い等）。CLI で続ける。
+		l.log.Warn("常駐の位置合わせを使えないので、CLI で位置合わせします", "error", err)
+	case q.Engine != "" && q.Engine != EngineCLI:
+		return Result{}, fmt.Errorf("位置合わせの方式 %q はありません", q.Engine)
+	}
+
 	dir, err := l.root.NewTemp("vps-")
 	if err != nil {
 		return Result{}, err
@@ -163,10 +200,29 @@ func (l *Localizer) Localize(ctx context.Context, m *workspace.Scan, q Query) (R
 	defer os.RemoveAll(dir)
 
 	res, err := l.localize(runCtx, dir, m, q)
-	if err != nil && ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		return Result{}, ErrTimeout
+	res.Engine = EngineCLI
+	return res, timedOut(err)
+}
+
+// localizeResident は常駐版で位置合わせする（写真 q.Path はそのまま読む。移さない）。
+func (l *Localizer) localizeResident(ctx context.Context, m *workspace.Scan, q Query) (Result, error) {
+	req := residentRequest{
+		Model: m.ModelDir(), Database: m.DatabasePath(), Image: q.Path, Camera: q.Camera,
+		MaxImages: l.MaxPairs, NearImages: l.NearPairs, MaxImageSize: l.cfg.ColmapMaxImageSize, MinInliers: 30,
 	}
-	return res, err
+	if q.Near != nil {
+		req.Near = &residentNear{Position: q.Near.Position, Forward: q.Near.Forward}
+	}
+	out, err := l.Resident.call(ctx, req)
+	if err != nil {
+		return Result{}, err
+	}
+	l.log.Info("常駐の位置合わせ", "localized", out.Localized, "matches", out.Matches,
+		"compared", out.ComparedImages, "timings", out.Timings)
+	return Result{
+		Localized: out.Localized, Position: out.Position, Forward: out.Forward, Down: out.Down, Camera: out.Camera,
+		Matches: out.Matches, ComparedImages: out.ComparedImages, MapImages: out.MapImages, Engine: EngineResident,
+	}, nil
 }
 
 func (l *Localizer) localize(ctx context.Context, dir string, m *workspace.Scan, q Query) (Result, error) {

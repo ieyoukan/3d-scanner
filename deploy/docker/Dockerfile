@@ -17,6 +17,7 @@
 #   opensplat-build  OpenSplat（3D Gaussian Splatting の学習）
 #   gltfpack-build   gltfpack（OBJ → GLB 変換）
 #   node-tools       splat-transform（PLY → SOG 変換、Node.js 製）
+#   vpsd-build       常駐の位置合わせ（pycolmap・numpy・Pillow）を入れた Python の仮想環境
 #   worker-libs      実行に要る共有ライブラリのパッケージ名を、ビルドした実行ファイルから割り出す
 #   web-build / server-build
 #   web / api / worker   最終イメージ
@@ -169,6 +170,19 @@ RUN npm install -g --omit=dev "@playcanvas/splat-transform@${SPLAT_TRANSFORM_VER
     && npm cache clean --force
 
 # ----------------------------------------------------------------------------
+# 常駐の位置合わせ（server/internal/vps/vpsd.py）の Python。地図を読んだままにして、1 回ごとに COLMAP を起動しない
+# ----------------------------------------------------------------------------
+FROM debian:${DEBIAN_VERSION}-slim AS vpsd-build
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY server/internal/vps/requirements.txt /tmp/vpsd-requirements.txt
+RUN python3 -m venv /opt/vpsd \
+    && /opt/vpsd/bin/pip install --no-cache-dir -r /tmp/vpsd-requirements.txt \
+    && /opt/vpsd/bin/python -c "import pycolmap, numpy, PIL; print('pycolmap', pycolmap.__version__)"
+
+# ----------------------------------------------------------------------------
 # 実行に要る共有ライブラリのパッケージを、ビルドした実行ファイルから割り出す
 # ----------------------------------------------------------------------------
 # 実行用イメージには -dev パッケージを入れない（数百 MB 増える）。かといって実行用のパッケージ名
@@ -244,13 +258,14 @@ FROM debian:${DEBIAN_VERSION}-slim AS worker
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=worker-libs /worker-packages.txt /tmp/worker-packages.txt
 RUN apt-get update \
-    && xargs -a /tmp/worker-packages.txt apt-get install -y --no-install-recommends ca-certificates tini \
+    && xargs -a /tmp/worker-packages.txt apt-get install -y --no-install-recommends ca-certificates tini python3 \
     && rm -rf /var/lib/apt/lists/* /tmp/worker-packages.txt
 COPY --from=colmap-build /opt/colmap/bin/colmap /usr/local/bin/colmap
 COPY --from=openmvs-build /opt/openmvs/run/ /usr/local/bin/OpenMVS/
 COPY --from=opensplat-build /opt/opensplat/bin/opensplat /usr/local/bin/opensplat
 COPY --from=opensplat-build /opt/pytorch /opt/pytorch
 COPY --from=gltfpack-build /opt/gltfpack/bin/gltfpack /usr/local/bin/gltfpack
+COPY --from=vpsd-build /opt/vpsd /opt/vpsd
 COPY --from=node-tools /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-tools /usr/local/lib/node_modules/@playcanvas/splat-transform /usr/local/lib/node_modules/@playcanvas/splat-transform
 # - libtorch の場所を動的リンカに教える（LD_LIBRARY_PATH に頼らない）。
@@ -268,6 +283,7 @@ RUN set -eu; \
         fi; \
     done; \
     colmap help >/dev/null; opensplat --version; splat-transform --version; \
+    /opt/vpsd/bin/python -c "import pycolmap, numpy, PIL"; \
     /usr/local/bin/OpenMVS/DensifyPointCloud --help >/dev/null 2>&1 || true
 RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin scanner \
     && mkdir -p /data && chown -R scanner:scanner /data
@@ -276,6 +292,8 @@ ENV ROLE=worker \
     LISTEN_ADDR=:8081 \
     DATA_DIR=/data \
     OPENMVS_DIR=/usr/local/bin/OpenMVS \
+    VPS_PYTHON=/opt/vpsd/bin/python \
+    PYTHONDONTWRITEBYTECODE=1 \
     # splat-transform が設定やキャッシュを書こうとしても読み取り専用のルートFSで困らないようにする。
     HOME=/tmp
 USER 10001:10001

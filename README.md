@@ -202,6 +202,8 @@ docker run --rm -v "$PWD/samples/sceaux:/work" -e SPLAT_ITERATIONS=300 \
 | `OPENMVS_SEAM_LEVELING` | `false` | テクスチャの継ぎ目の明るさをならす（手元の arm64 ビルドで壊れたので既定は切る） |
 | `COLMAP_MAX_IMAGE_SIZE` | `1600` | 特徴抽出・歪み補正時の長辺の上限 |
 | `NUM_THREADS` | `0` | 外部 CLI のスレッド数（0 は全コア）。CPU 制限と同じ値にする |
+| `VPS_ENGINE` | `auto` | 位置合わせの方式。`auto` は常駐版（pycolmap）を使い、起動できなければ COLMAP の CLI。`cli`・`resident` で固定 |
+| `VPS_PYTHON` | `python3` | 常駐版を動かす Python（pycolmap・numpy・Pillow 入り。worker のイメージでは `/opt/vpsd/bin/python`） |
 | `SPLAT_ITERATIONS` | `1000` | 3DGS の学習反復回数（CPU では 1 反復あたり約 1 秒） |
 | `SPLAT_DOWNSCALE` | `2` | 学習時の画像の縮小率 |
 | `SPLAT_FORCE_CPU` | `true` | 3DGS を CPU で学習する |
