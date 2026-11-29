@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ieyoukan/3d-scanner/server/internal/httpapi"
 	"github.com/ieyoukan/3d-scanner/server/internal/jobs"
@@ -150,5 +151,35 @@ func TestClientWorkerDown(t *testing.T) {
 	}
 	if got := c.PipelineInfo(context.Background()); got.MeshMode != "fallback" {
 		t.Errorf("届かないときは設定から分かる値を返すはず: %+v", got)
+	}
+}
+
+type fakeLive struct{ ids chan string }
+
+func (f fakeLive) NotifyLive(id string) { f.ids <- id }
+
+func TestNotifyLive(t *testing.T) {
+	root, err := workspace.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(&fakeJobs{}, &fakeLocalizer{}, root, httpapi.PipelineInfo{}, nil, nil)
+	f := fakeLive{ids: make(chan string, 1)}
+	srv.SetLive(f)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	c := NewClient(ts.URL, root, httpapi.PipelineInfo{}, nil)
+	c.NotifyLive(scanID)
+	select {
+	case id := <-f.ids:
+		if id != scanID {
+			t.Fatalf("知らせた ID = %q", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ワーカーに知らせが届かない")
+	}
+	// UUID でない ID は断る（作業場所の外を指させない）。
+	if err := c.do(context.Background(), "POST", "/internal/live/..%2Fx/notify", nil, nil); err == nil {
+		t.Fatal("UUID でない ID を受け付けた")
 	}
 }

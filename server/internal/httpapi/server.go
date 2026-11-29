@@ -70,6 +70,9 @@ type Server struct {
 	// 容量2のチャネルに「席札」を入れられた人だけが進める。席が無ければ 429 で断る。
 	// 同時アップロードの数だけディスクと帯域を使うので、際限なく並行させない。
 	uploadSlots chan struct{}
+
+	// live は撮りながら作るの写真が届いたことをワーカーに知らせる（nil なら使えない）。
+	live LiveNotifier
 }
 
 // Jobs は API がジョブ（復元・3DGS）に頼む操作。ROLE=all では同じプロセスの *jobs.Service、
@@ -131,6 +134,11 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PATCH /api/scans/{id}", s.protect(s.handleUpdateScan))
 	mux.Handle("DELETE /api/scans/{id}", s.protect(s.handleDeleteScan))
 	mux.Handle("POST /api/ar-logs", s.protect(s.handleSaveArLog))
+	mux.Handle("POST /api/live", s.protect(s.handleCreateLive))
+	mux.Handle("POST /api/live/{id}/frames", s.protect(s.handleLiveFrames))
+	mux.Handle("GET /api/live/{id}", s.protect(s.handleGetLive))
+	mux.Handle("GET /api/live/{id}/points", s.protect(s.handleLivePoints))
+	mux.Handle("DELETE /api/live/{id}", s.protect(s.handleDeleteLive))
 
 	// 上のどれにも当たらない /api/... は JSON の 404 を返す（SPA の HTML を返さない）。
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

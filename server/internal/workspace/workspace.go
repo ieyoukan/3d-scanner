@@ -45,6 +45,8 @@ type Root struct {
 	tmp string
 	// arLogs は「AR の検証」画面の記録の置き場（<DATA_DIR>/ar-logs）。
 	arLogs string
+	// live は「撮りながら作る」の作業場所の親（<DATA_DIR>/live）。
+	live string
 }
 
 // MaxArLogs は残しておく「AR の検証」の記録の数。超えたら古いものから消す。
@@ -60,8 +62,9 @@ func New(dataDir string) (*Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Root{dir: filepath.Join(abs, "scans"), tmp: filepath.Join(abs, "tmp"), arLogs: filepath.Join(abs, "ar-logs")}
-	for _, d := range []string{r.dir, r.tmp, r.arLogs} {
+	r := &Root{dir: filepath.Join(abs, "scans"), tmp: filepath.Join(abs, "tmp"), arLogs: filepath.Join(abs, "ar-logs"),
+		live: filepath.Join(abs, "live")}
+	for _, d := range []string{r.dir, r.tmp, r.arLogs, r.live} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			return nil, fmt.Errorf("作業ディレクトリ %s を作れません: %w", d, err)
 		}
@@ -140,6 +143,90 @@ func (r *Root) SaveArLog(data []byte, now time.Time) (string, error) {
 		names = names[1:]
 	}
 	return id, nil
+}
+
+// Live は「撮りながら作る」1 回ぶんの作業場所（<DATA_DIR>/live/<uuid>）。
+//
+//	images/      届いた写真（frame_0001.jpg ...。撮った順に番号を振る）
+//	database.db  COLMAP の DB（ワーカーが書く）
+//	model/       いまの地図（ワーカーが書く）
+//	points.bin   画面に渡す点群（ワーカーが書く。形は live/livemap.py の write_points）
+//	status.json  いまの状態（ワーカーが書く）
+type Live struct {
+	dir string
+}
+
+// Live は id の作業場所を返す（まだ作らない）。id は UUID 形式でなければならない（パストラバーサル対策）。
+func (r *Root) Live(id string) (*Live, error) {
+	if !scan.ValidID(id) {
+		return nil, fmt.Errorf("ライブの ID の形式が不正です: %w", ErrOutsideRoot)
+	}
+	return &Live{dir: filepath.Join(r.live, id)}, nil
+}
+
+// ListLive は作業場所のある ID を返す。
+func (r *Root) ListLive() ([]string, error) {
+	entries, err := os.ReadDir(r.live)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, e := range entries {
+		if e.IsDir() && scan.ValidID(e.Name()) {
+			ids = append(ids, e.Name())
+		}
+	}
+	return ids, nil
+}
+
+// ID は作業場所の ID。
+func (l *Live) ID() string { return filepath.Base(l.dir) }
+
+// Dir は作業場所。ImagesDir は写真の置き場。
+func (l *Live) Dir() string       { return l.dir }
+func (l *Live) ImagesDir() string { return filepath.Join(l.dir, "images") }
+
+// PointsPath は画面に渡す点群、StatusPath は状態のファイル。
+func (l *Live) PointsPath() string { return filepath.Join(l.dir, "points.bin") }
+func (l *Live) StatusPath() string { return filepath.Join(l.dir, "status.json") }
+
+// Create は作業場所を作る。
+func (l *Live) Create() error { return os.MkdirAll(l.ImagesDir(), 0o750) }
+
+// Exists は作業場所があるか。
+func (l *Live) Exists() bool {
+	fi, err := os.Stat(l.ImagesDir())
+	return err == nil && fi.IsDir()
+}
+
+// Remove は作業場所を消す。
+func (l *Live) Remove() error { return os.RemoveAll(l.dir) }
+
+// NumImages は届いた写真の枚数（受け取り途中の .part は数えない）。
+func (l *Live) NumImages() int {
+	entries, err := os.ReadDir(l.ImagesDir())
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if e.Type().IsRegular() && (ext == ".jpg" || ext == ".jpeg" || ext == ".png") {
+			n++
+		}
+	}
+	return n
+}
+
+// LastActivity は最後に何かが届いた・書かれた時刻（写真の置き場と状態のファイルの新しい方）。
+func (l *Live) LastActivity() time.Time {
+	var t time.Time
+	for _, p := range []string{l.ImagesDir(), l.StatusPath(), l.dir} {
+		if fi, err := os.Stat(p); err == nil && fi.ModTime().After(t) {
+			t = fi.ModTime()
+		}
+	}
+	return t
 }
 
 // ArLogsDir は「AR の検証」の記録の置き場を返す。

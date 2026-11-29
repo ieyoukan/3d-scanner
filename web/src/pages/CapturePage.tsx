@@ -11,7 +11,7 @@
 //   風景  歩きながら空間（部屋・庭・街並み）を撮る。写真の上限が多く（maxSceneImages）、サーバーは撮った順・
 //         位置の近い写真だけを照合する。AR は歩いた道を見せ、その場で回る・速すぎるときに警告する
 //   1枚でも撮ったら切り替えられない（1回の送信の写真は、同じ撮り方でそろえる）。
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import type { Limits, ServerConfig } from '../api/types';
 import { CaptureView } from '../capture/CaptureView';
@@ -19,6 +19,8 @@ import { FrameGallery } from '../capture/FrameGallery';
 import { findBlurry } from '../capture/sharpness';
 import { useFrames } from '../capture/useFrames';
 import { usePreference } from '../capture/usePreference';
+import { LivePreview } from '../live/LivePreview';
+import { useLiveSession } from '../live/useLiveSession';
 import { checkFrames } from '../capture/validation';
 import { Button } from '../ui/Button';
 import { BackIcon, GridIcon, InfoIcon } from '../ui/icons';
@@ -32,6 +34,8 @@ interface Props {
 
 export function CapturePage({ config }: Props) {
   const [scene, setScene] = usePreference('capture.scene', false);
+  // 撮りながら作る（撮った写真をその場で送り、サーバーで少しずつ形を作ってプレビューする）。
+  const [liveOn, setLiveOn] = usePreference('capture.live', false);
   // 風景モードは写真の上限が多い。
   const limits = useMemo<Limits>(
     () => (scene ? { ...config.limits, maxImages: config.limits.maxSceneImages } : config.limits),
@@ -39,6 +43,23 @@ export function CapturePage({ config }: Props) {
   );
   const navigate = useNavigate();
   const { frames, add, remove, clear } = useFrames(limits.maxImages);
+  // 写真の一覧が空になったら（送った・全部消した）、撮りながら作るの作業場所も作り直す。
+  const [liveEpoch, setLiveEpoch] = useState(0);
+  const hadFrames = useRef(false);
+  useEffect(() => {
+    if (frames.length > 0) hadFrames.current = true;
+    else if (hadFrames.current) {
+      hadFrames.current = false;
+      setLiveEpoch((e) => e + 1);
+    }
+  }, [frames.length]);
+  const live = useLiveSession(liveOn, liveEpoch);
+  const livePanel =
+    liveOn && live.view.started ? (
+      <LivePreview view={live.view} />
+    ) : (
+      <LiveToggle on={liveOn} onChange={setLiveOn} />
+    );
   const [phase, setPhase] = useState<Phase>('capture');
   // 送信中は撮影を止める（自動撮影が、送信中の一覧に写真を足さないように）。
   const [sending, setSending] = useState(false);
@@ -102,6 +123,8 @@ export function CapturePage({ config }: Props) {
             onReview={() => setPhase('review')}
             paused={sending}
             scene={scene}
+            onLiveFrame={liveOn ? (f) => live.push(f.blob) : undefined}
+            livePanel={livePanel}
           />
         </div>
 
@@ -140,6 +163,24 @@ export function CapturePage({ config }: Props) {
         <CaptureGuide minImages={limits.minImages} maxSceneImages={config.limits.maxSceneImages} onClose={() => setShowGuide(false)} />
       )}
     </div>
+  );
+}
+
+/** 撮りながら作るの切り替え（映像の右上の小さなボタン）。 */
+function LiveToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      onClick={() => onChange(!on)}
+      className={`pointer-events-auto flex min-h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold ${
+        on ? 'bg-amber text-ink' : 'bg-black/55 text-paper'
+      }`}
+    >
+      <span className={`size-2 rounded-full ${on ? 'bg-ink' : 'border border-paper/80'}`} aria-hidden />
+      撮りながら作る
+    </button>
   );
 }
 

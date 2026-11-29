@@ -103,9 +103,29 @@ interface Props {
    * 動画で撮るときも、写真を小さめ（長辺 1600px）にする（枚数が多いので）。
    */
   scene?: boolean;
+  /** 撮りながら作る: その場で撮った写真を 1 枚できるたびに渡す（写真・動画・AR。ファイルから足したものは渡さない）。 */
+  onLiveFrame?: (frame: Frame) => void;
+  /** 撮りながら作るのプレビュー（映像と AR の画面の右上に重ねる）。 */
+  livePanel?: ReactNode;
 }
 
-export function CaptureView({ frames, limits, onAdd, onReview, overlay, hint, paused = false, arReference, scene = false }: Props) {
+export function CaptureView({
+  frames,
+  limits,
+  onAdd,
+  onReview,
+  overlay,
+  hint,
+  paused = false,
+  arReference,
+  scene = false,
+  onLiveFrame,
+  livePanel,
+}: Props) {
+  // 撮影のループやセッションからは最新の関数を呼ぶ（渡し直すたびにループを作り直さない）。
+  const onLiveFrameRef = useRef(onLiveFrame);
+  onLiveFrameRef.current = onLiveFrame;
+  const liveFrame = useCallback((frame: Frame) => onLiveFrameRef.current?.(frame), []);
   const camera = useCamera();
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -219,6 +239,7 @@ export function CaptureView({ frames, limits, onAdd, onReview, overlay, hint, pa
       // 対応端末では短く振動させる（画面を見ていなくても撮れたと分かる）。
       navigator.vibrate?.(12);
       onAdd([frame]);
+      liveFrame(frame);
       return true;
     } catch (err) {
       setNotice(err instanceof Error ? err.message : '撮影に失敗しました。');
@@ -227,7 +248,7 @@ export function CaptureView({ frames, limits, onAdd, onReview, overlay, hint, pa
       busyRef.current = false;
       setBusy(false);
     }
-  }, [camera, onAdd, still, stillAvailable]);
+  }, [camera, onAdd, still, stillAvailable, liveFrame]);
 
   // 自動撮影のループからは最新の shoot を呼ぶ（設定を切り替えても、ループと判断の記録を作り直さない）。
   const shootRef = useRef(shoot);
@@ -356,6 +377,7 @@ export function CaptureView({ frames, limits, onAdd, onReview, overlay, hint, pa
       room: limits.maxImages - frames.length,
       reference: arReference,
       scene,
+      onFrame: liveFrame,
       onState: setArState,
       onEnded: () => {
         arCtl.current = null;
@@ -408,6 +430,7 @@ export function CaptureView({ frames, limits, onAdd, onReview, overlay, hint, pa
       rec = startLiveRecording(video, {
         room: limits.maxImages - frames.length,
         encode: scene ? sceneEncoding : undefined,
+        onFrame: liveFrame,
         // 毎コマ描き直さないよう、秒か枚数が変わったときだけ表示を更新する。
         onProgress: (p) =>
           setRecording((prev) =>
@@ -534,6 +557,7 @@ export function CaptureView({ frames, limits, onAdd, onReview, overlay, hint, pa
         )}
         {/* 重ねる表示は、カメラが使えないときも出す（写真を選んで送る場合も位置合わせはできる）。 */}
         {overlay && <div className="pointer-events-none absolute inset-x-0 top-0 z-10 p-3">{overlay}</div>}
+        {livePanel && <div className="pointer-events-none absolute right-2 top-2 z-10">{livePanel}</div>}
         {flash && <div className="pointer-events-none absolute inset-0 bg-white/70" />}
 
         {camera.state.kind === 'idle' && (
@@ -741,6 +765,7 @@ export function CaptureView({ frames, limits, onAdd, onReview, overlay, hint, pa
             onReplace={() => arCtl.current?.replace()}
             onToggleMesh={() => arCtl.current?.toggleMesh()}
             canReplace={!arReference}
+            extra={livePanel}
           />
         )}
       </div>

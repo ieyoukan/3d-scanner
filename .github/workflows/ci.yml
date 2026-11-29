@@ -65,9 +65,9 @@ jobs:
           fi
       - name: go vet
         run: go vet ./...
-      - name: 常駐の位置合わせ（vpsd.py）の構文
+      - name: 常駐の Python（vpsd.py・livemap.py）の構文
         # 本体は worker のイメージの Python で動く（pycolmap は CI に入れない）。ここでは書き間違いだけを見つける。
-        run: python3 -m py_compile internal/vps/vpsd.py
+        run: python3 -m py_compile internal/vps/vpsd.py internal/live/livemap.py
       - name: テスト（競合検出つき）
         env:
           TEST_DATABASE_URL: postgres://scanner:ci-only-password@localhost:5432/scanner_test?sslmode=disable

@@ -24,9 +24,11 @@ interface Props {
   onToggleMesh: () => void;
   /** 中心を置き直せる（続きを撮るときは、中心は前回の3Dデータで決まるので置き直せない）。 */
   canReplace: boolean;
+  /** 右上（ボタンの下）に重ねるもの（撮りながら作るのプレビュー）。 */
+  extra?: React.ReactNode;
 }
 
-export function ArHud({ state, onRecord, onStop, onCancel, onReplace, onToggleMesh, canReplace }: Props) {
+export function ArHud({ state, onRecord, onStop, onCancel, onReplace, onToggleMesh, canReplace, extra }: Props) {
   const root = useRef<HTMLDivElement>(null);
 
   // ボタンを押したときに、AR の「画面のタップ」（中心を置く）が起きないようにする。
@@ -70,6 +72,12 @@ export function ArHud({ state, onRecord, onStop, onCancel, onReplace, onToggleMe
           <span className="size-11" />
         )}
       </div>
+
+      {extra && (
+        <div className="absolute right-2" style={{ top: 'calc(env(safe-area-inset-top, 0px) + 64px)' }}>
+          {extra}
+        </div>
+      )}
 
       {/* 中心を置く段階だけ、短い案内を出す。照準が出るまでは、端末をゆっくり動かす絵 */}
       {phase === 'placing' && (

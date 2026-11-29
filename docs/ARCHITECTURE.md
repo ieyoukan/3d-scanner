@@ -373,6 +373,11 @@ y = (y_ndc + P9)/P5·d、z = −d）、そのフレームのカメラの姿勢�
 | `POST /api/scans/{id}/localize` | 位置合わせ（VPS）。項目 `image` に写真 1 枚。地図の座標系での位置・向き・一致した 3D 点の数を返す（同期。制限 80 秒）。`?near=x,y,z&facing=x,y,z` を付けると、その近くの地図の写真 6 枚とだけ照合する。`?camera=fx,fy,cx,cy`（画角）・`?engine=cli\|resident`（方式）も付けられる |
 | `POST /api/scans/{id}/splat` | 3DGS を（作り直しを含めて）待ち行列に入れる。`202`。既に入っていれば `409` |
 | `POST /api/ar-logs` | 「AR の検証」の記録（JSON、4MiB まで）を `ar-logs/` に保存する。`201` で保存した名前を返す |
+| `POST /api/live` | 撮りながら作るの作業場所を作る（`201 {id, maxImages}`。同時に 4 つまで、超えたら `429`） |
+| `POST /api/live/{id}/frames` | 写真（項目 `images`、1 回に 12 枚まで）を足し、ワーカーに知らせる（`202 {images}`） |
+| `GET /api/live/{id}` | 状態（届いた枚数・地図に入った枚数・点の数・点群の版・処理中か・直近の秒数） |
+| `GET /api/live/{id}/points` | 点群（バイナリ。`live/livemap.py` の `write_points`）。まだ無ければ `404` |
+| `DELETE /api/live/{id}` | 作業場所を消す（`204`） |
 | `POST /api/scans/{id}/resume` | 続きを撮る。`POST /api/scans` と同じ形（1 枚から）。前の版を引き継いだ新しい版を登録して `202` |
 | `PATCH /api/scans/{id}` | 名前の変更（`{"title": "..."}`、80 文字まで） |
 | `DELETE /api/scans/{id}` | 処理中ならキャンセル、終了済みなら削除 |
@@ -397,6 +402,7 @@ y = (y_ndc + P9)/P5·d、z = −d）、そのフレームのカメラの姿勢�
     frames.txt             引き継いだ写真の名前
 /data/tmp/                 位置合わせの一時作業（終わったら消す。起動時にも空にする）
 /data/ar-logs/             「AR の検証」の記録（<UTC 日時>-<乱数>.json。新しい方から 100 件だけ残す）
+/data/live/<uuid>/         撮りながら作る（images/・database.db・model/・points.bin・status.json。30 分なにも届かなければ消す）
 ```
 
 続きの版は受付時に、前の版の `images/*`・`database.db`・`sparse/0/*`・`thumbnail.jpg` を
@@ -520,6 +526,25 @@ CLI は同じ写真で 37 秒）。地図に入らなかった写真（白い壁
 `OMP_NUM_THREADS=1` でも（1 組 5.3 秒）速くならなかった。近い 4〜13 組だけでも、60 組のときと同じ位置（差 1cm 以内）が出た。
 位置と向きは `scene.json` と同じ座標系なので、画面は `up` と `center` を使って真上から見た地図に描く
 （`web/src/resume/mapView.ts`）。
+
+### 撮りながら作る（ライブの SfM）
+
+リアルタイムに形を作る方式の 2 つ目（サーバーで動く。1 つ目はスマホの深度で点を積む `/ar-check`）。撮影画面の右上の
+「撮りながら作る」をオンにすると、写真・動画・AR のどれで撮っても、写真が 1 枚できるたびに（`FrameCollector` の
+`onFrame`）作業場所に送り、育っていく点群を右上に小さく回して見せる（`web/src/live/`。2D の canvas に点を打つので、
+AR の画面の上でも重い WebGL をもう 1 つ動かさない）。写真の一覧が空になる（送った・全部消した）と作業場所を作り直す。
+
+- 画面（`liveSession.ts`）: 4 枚ずつまとめて送る（送っている間に溜まった分は次にまとめる）。2 秒ごとに状態を読み、
+  点群の版が上がったときだけ点群を読む。終わったら作業場所を消す（画面を閉じるときも `keepalive` で）。
+- ワーカー（`server/internal/live`）: 知らせ（`POST /internal/live/{id}/notify`）で印を付け、1 件ずつ常駐の Python
+  （`livemap.py`、pycolmap）に「育てて」と頼む。処理中に届いた写真は次の回にまとめる。知らせは届かないこともあるので、
+  15 秒ごとに「届いた枚数 > 扱った枚数」の作業場所を拾い直す。30 分なにも届かない作業場所は消す。
+- `livemap.py`: まだ DB に無い写真だけ特徴抽出（カメラは 1 つ）→ 新しい写真と、撮った順で直前 8 枚・それより前を 4 枚
+  おきに 6 枚まで照合 → 前回の地図から続けて SfM（`incremental_mapping` の `input_path`）→ 点（最大 3 万点）と
+  カメラの位置・上の向きを `points.bin` に書く。
+
+手元（Mac）で、本番のスキャンの写真 40 枚を 4 枚ずつ届けると、1 回 1〜12 秒で地図が育った（27 枚が登録、約 9500 点。
+白い壁の写真は元のスキャンと同じく入らなかった）。時間の大半は SfM のバンドル調整。
 
 学習用の解説は [docs/learning/](learning/) にある。
 
