@@ -218,7 +218,7 @@ func (l *Localizer) localizeResident(ctx context.Context, m *workspace.Scan, q Q
 		return Result{}, err
 	}
 	l.log.Info("常駐の位置合わせ", "localized", out.Localized, "matches", out.Matches,
-		"compared", out.ComparedImages, "timings", out.Timings)
+		"compared", out.ComparedImages, "timings", out.Timings, "camera", out.CameraSource, "cameraTried", out.CameraTried)
 	return Result{
 		Localized: out.Localized, Position: out.Position, Forward: out.Forward, Down: out.Down, Camera: out.Camera,
 		Matches: out.Matches, ComparedImages: out.ComparedImages, MapImages: out.MapImages, Engine: EngineResident,

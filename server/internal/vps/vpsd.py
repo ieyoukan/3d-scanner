@@ -18,7 +18,8 @@ COLMAP の CLI でする位置合わせ（vps.go）は、1 回ごとにコマン
 出力（1 行）:
   {"id": 1, "ok": true, "localized": true, "position": [...], "forward": [...], "down": [...],
    "camera": {"width":..,"height":..,"fx":..,"fy":..,"cx":..,"cy":..}, "matches": 512, "comparedImages": 6,
-   "mapImages": 66, "timings": {"load": .., "extract": .., "match": .., "pose": ..}}
+   "mapImages": 66, "timings": {"load": .., "extract": .., "match": .., "pose": ..},
+   "cameraSource": "given|map|estimated", "cameraTried": {"given": 480, "map": 512}}
   失敗したら {"id": 1, "ok": false, "error": "..."}
 
 起動したら {"ready": true, "pycolmap": "<版>"} を 1 行書く。
@@ -170,18 +171,42 @@ def match(query, mapdesc):
     return i, best[ok]
 
 
-def query_camera(req, width, height, mapdata):
-    """写真のカメラ。画角が分かっていればそれ、地図のカメラと同じ寸法ならそれ、無ければ焦点距離も推定する。"""
+def query_cameras(req, width, height, mapdata):
+    """写真のカメラの候補（名前、カメラ、焦点距離を推定するか）を、優先する順に返す。
+
+      map        地図のカメラ（寸法が同じなら同じ端末。SfM で歪みまで求めてあるので、いちばん確か）
+      given      渡された画角（AR の投影行列から求めたもの。歪みは入っていない）
+      estimated  焦点距離も推定する（地図のカメラが使えないとき。渡された画角が合っていないときの備え）
+    投影行列とカメラ画像の対応は端末やブラウザで違いうるので、渡された画角だけを信じず、候補ごとに解いて比べる。
+    手元の評価では、正しい画角でも歪みが無い分だけ位置が 0.06 ずれ（地図のカメラは 0.01）、一致の数は同じだった。
+    """
+    out = []
+    for cam in mapdata.cameras:
+        if cam.width == width and cam.height == height:
+            out.append(("map", cam, False))
+            break
     c = req.get("camera")
     if c:
         cam = pycolmap.Camera.create_from_model_name(0, "PINHOLE", 1.0, width, height)
         cam.params = [c["fx"], c["fy"], c["cx"], c["cy"]]
-        return cam, False
-    for cam in mapdata.cameras:
-        if cam.width == width and cam.height == height:
-            return cam, False
-    f = 1.2 * max(width, height)
-    return pycolmap.Camera.create_from_model_name(0, "SIMPLE_PINHOLE", f, width, height), True
+        out.append(("given", cam, False))
+    if not out or out[0][0] != "map":
+        f = 1.2 * max(width, height)
+        out.append(("estimated", pycolmap.Camera.create_from_model_name(0, "SIMPLE_PINHOLE", f, width, height), True))
+    return out
+
+
+# 優先の低い候補は、一致がこの割合より多いときだけ採る。
+PREFER_MARGIN = 1.05
+
+
+def solve_pose(pts2d, pts3d, cam, estimate_focal):
+    est = pycolmap.AbsolutePoseEstimationOptions()
+    est.estimate_focal_length = estimate_focal
+    ref = pycolmap.AbsolutePoseRefinementOptions()
+    ref.refine_focal_length = estimate_focal
+    ref.refine_extra_params = False
+    return pycolmap.estimate_and_refine_absolute_pose(pts2d, pts3d, cam, est, ref)
 
 
 def intrinsics(cam):
@@ -226,18 +251,23 @@ def localize(req):
         return out
 
     t = time.perf_counter()
-    cam, estimate_focal = query_camera(req, width, height, mapdata)
-    est = pycolmap.AbsolutePoseEstimationOptions()
-    est.estimate_focal_length = estimate_focal
-    ref = pycolmap.AbsolutePoseRefinementOptions()
-    ref.refine_focal_length = estimate_focal
-    ref.refine_extra_params = False
-    result = pycolmap.estimate_and_refine_absolute_pose(
-        np.asarray(pts2d, dtype=np.float64), np.asarray(pts3d, dtype=np.float64), cam, est, ref)
+    p2 = np.asarray(pts2d, dtype=np.float64)
+    p3 = np.asarray(pts3d, dtype=np.float64)
+    best = None  # (inliers, source, cam, result)
+    tried = {}
+    for source, cam, estimate_focal in query_cameras(req, width, height, mapdata):
+        result = solve_pose(p2, p3, cam, estimate_focal)
+        inliers = int(result["num_inliers"]) if result else 0
+        tried[source] = inliers
+        if result and (best is None or inliers > best[0] * PREFER_MARGIN):
+            best = (inliers, source, cam, result)
     timings["pose"] = round(time.perf_counter() - t, 3)
-    if not result or int(result["num_inliers"]) < min_inliers:
-        out["matches"] = int(result["num_inliers"]) if result else 0
+    out["cameraTried"] = tried
+    if best is None or best[0] < min_inliers:
+        out["matches"] = best[0] if best else 0
         return out
+    _, source, cam, result = best
+    out["cameraSource"] = source
 
     cam_from_world = result["cam_from_world"]
     rot = np.asarray(cam_from_world.rotation.matrix(), dtype=np.float64)

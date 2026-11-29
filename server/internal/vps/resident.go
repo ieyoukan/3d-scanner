@@ -127,6 +127,9 @@ type residentResponse struct {
 	ComparedImages int                        `json:"comparedImages"`
 	MapImages      int                        `json:"mapImages"`
 	Timings        map[string]float64         `json:"timings"`
+	// CameraSource は採ったカメラ（map・given・estimated）、CameraTried は候補ごとの一致の数。
+	CameraSource string         `json:"cameraSource"`
+	CameraTried  map[string]int `json:"cameraTried"`
 }
 
 // call は 1 件を処理する。ctx が切れたらプロセスを止める（処理の途中で止める方法が無いため）。
