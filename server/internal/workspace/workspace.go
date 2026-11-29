@@ -20,11 +20,14 @@
 package workspace
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -40,7 +43,12 @@ type Root struct {
 	// tmp は一時作業の置き場（<DATA_DIR>/tmp）。VPS の位置合わせなど、結果を残さない処理に使う。
 	// コンテナの /tmp ではなく PVC 上に置くのは、COLMAP の DB を複製するので容量が要るため。
 	tmp string
+	// arLogs は「AR の検証」画面の記録の置き場（<DATA_DIR>/ar-logs）。
+	arLogs string
 }
+
+// MaxArLogs は残しておく「AR の検証」の記録の数。超えたら古いものから消す。
+const MaxArLogs = 100
 
 // New は dataDir の下に scans/ を用意して Root を返す。
 //
@@ -52,8 +60,8 @@ func New(dataDir string) (*Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Root{dir: filepath.Join(abs, "scans"), tmp: filepath.Join(abs, "tmp")}
-	for _, d := range []string{r.dir, r.tmp} {
+	r := &Root{dir: filepath.Join(abs, "scans"), tmp: filepath.Join(abs, "tmp"), arLogs: filepath.Join(abs, "ar-logs")}
+	for _, d := range []string{r.dir, r.tmp, r.arLogs} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			return nil, fmt.Errorf("作業ディレクトリ %s を作れません: %w", d, err)
 		}
@@ -87,6 +95,55 @@ func (r *Root) Dir() string { return r.dir }
 // TempDir は一時ディレクトリ（NewTemp の置き場所）を返す。API とワーカーは同じ PVC を同じパスに
 // マウントするので、ここからの相対パスで一時ファイルを受け渡せる（位置合わせの写真など）。
 func (r *Root) TempDir() string { return r.tmp }
+
+// SaveArLog は「AR の検証」画面の記録（JSON）を保存し、その名前（日時＋乱数）を返す。
+// 名前は時刻順に並ぶので、MaxArLogs を超えたら名前の順に古いものを消す。
+//
+// 副作用: ar-logs/ にファイルを書き、古いものを消す。
+// 失敗条件: 書き込めない。
+func (r *Root) SaveArLog(data []byte, now time.Time) (string, error) {
+	var b [3]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	id := now.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(b[:])
+	f, err := os.CreateTemp(r.arLogs, ".saving-")
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	if err := os.Rename(f.Name(), filepath.Join(r.arLogs, id+".json")); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	entries, err := os.ReadDir(r.arLogs)
+	if err != nil {
+		return id, nil // 保存はできている。片付けは次の機会に
+	}
+	var names []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".json") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	for len(names) > MaxArLogs {
+		os.Remove(filepath.Join(r.arLogs, names[0]))
+		names = names[1:]
+	}
+	return id, nil
+}
+
+// ArLogsDir は「AR の検証」の記録の置き場を返す。
+func (r *Root) ArLogsDir() string { return r.arLogs }
 
 // ID はスキャン ID（作業ディレクトリの名前）を返す。
 func (s *Scan) ID() string { return filepath.Base(s.dir) }

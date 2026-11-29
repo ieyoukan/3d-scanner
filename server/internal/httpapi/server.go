@@ -130,6 +130,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/scans/{id}/splat", s.protect(s.handleMakeSplat))
 	mux.Handle("PATCH /api/scans/{id}", s.protect(s.handleUpdateScan))
 	mux.Handle("DELETE /api/scans/{id}", s.protect(s.handleDeleteScan))
+	mux.Handle("POST /api/ar-logs", s.protect(s.handleSaveArLog))
 
 	// 上のどれにも当たらない /api/... は JSON の 404 を返す（SPA の HTML を返さない）。
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

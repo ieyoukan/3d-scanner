@@ -231,6 +231,13 @@ function CaptureGuide({ minImages, maxSceneImages, onClose }: { minImages: numbe
             </li>
           ))}
         </ol>
+        <p className="mt-8 border-t border-line pt-4 text-sm text-mute">
+          AR で撮る・AR で見るがずれるときは、
+          <Link to="/ar-check" className="text-paper underline underline-offset-2">
+            AR の検証
+          </Link>
+          で、AR が測る位置が実際の動きと合っているかを確かめられます。
+        </p>
       </div>
     </div>
   );

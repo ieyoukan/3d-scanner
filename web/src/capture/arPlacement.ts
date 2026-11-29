@@ -19,6 +19,8 @@ export interface Placer {
   readonly aiming: boolean;
   /** 輪が空中にある（面や特徴点に当たっていない）。 */
   readonly inAir: boolean;
+  /** いま面や特徴点に当たっていれば、カメラからそこまでの距離（メートル）。当たっていなければ null。 */
+  readonly hitDistance: number | null;
   /** 毎フレーム呼ぶ。pose が無い（端末の位置が分からない）ときは null を渡す。 */
   update(frame: XRFrame, refSpace: XRReferenceSpace, camera: CameraPose | null, now: number): void;
   /** 輪の位置。 */
@@ -43,6 +45,7 @@ export async function createPlacer(session: XRSession): Promise<Placer> {
   let aiming = false;
   let noHitSince: number | null = null;
   let lastHitDistance = airDistance;
+  let hitDistance: number | null = null;
 
   return {
     group: reticle.group,
@@ -52,12 +55,16 @@ export async function createPlacer(session: XRSession): Promise<Placer> {
     get inAir() {
       return reticle.inAir;
     },
+    get hitDistance() {
+      return hitDistance;
+    },
     update(frame, refSpace, camera, now) {
       if (!camera) {
         // 位置が分からなくなった（端末を速く動かした・暗い等）。照準は出さない。
         aiming = false;
         reticle.group.visible = false;
         noHitSince = null;
+        hitDistance = null;
         return;
       }
       const hit = hitSource ? frame.getHitTestResults(hitSource)[0] : undefined;
@@ -67,10 +74,12 @@ export async function createPlacer(session: XRSession): Promise<Placer> {
         const m = hitPose.transform.position;
         // 遠くの壁などに当たったときに空中の照準が遠くへ行きすぎないよう、0.3〜1.5 m に収める。
         const d = Math.hypot(m.x - camera.pos.x, m.y - camera.pos.y, m.z - camera.pos.z);
+        hitDistance = d;
         lastHitDistance = Math.min(1.5, Math.max(0.3, d));
         reticle.onSurface(hitPose.transform.matrix);
         aiming = true;
       } else {
+        hitDistance = null;
         noHitSince ??= now;
         aiming = now - noHitSince >= airAfterMs;
         if (aiming) reticle.inFront(camera.pos, camera.quat, camera.fwd, lastHitDistance);
