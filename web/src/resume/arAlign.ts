@@ -191,3 +191,40 @@ export function mapForward(pose: SnapshotPose, arOrientation: Quat): Vec3 {
     .normalize();
   return [f.x, f.y, f.z];
 }
+
+/** 写真の画角（画素）。COLMAP の約束（左上の画素の中心が 0.5, 0.5、y は下向き）。 */
+export interface Intrinsics {
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+}
+
+/**
+ * WebXR の投影行列（列優先の 16 個）から、その視点の画像（width×height 画素）の画角を求める。
+ * AR のカメラ画像（camera-access）はその視点に合わせてあるので、位置合わせに渡せば焦点距離を推定しなくて済む
+ * （ただし歪みは入っていないので、サーバーは地図のカメラとも比べて確かな方を採る）。
+ *
+ *   x_ndc = P0·X/Z − P8、u = (x_ndc + 1)·W/2  →  fx = P0·W/2、cx = (1 − P8)·W/2
+ *   y_ndc = −P5·Y/Z − P9（Y は下向き）、v = (1 − y_ndc)·H/2  →  fy = P5·H/2、cy = (1 + P9)·H/2
+ */
+export function intrinsicsFromProjection(p: ArrayLike<number>, width: number, height: number): Intrinsics {
+  return {
+    fx: (p[0]! * width) / 2,
+    fy: (p[5]! * height) / 2,
+    cx: ((1 - p[8]!) * width) / 2,
+    cy: ((1 + p[9]!) * height) / 2,
+  };
+}
+
+/**
+ * 実際の大きさ（地図の 1 が何メートルか）を、同じ光線で測った 2 つの距離の比から求める。
+ * ratios は「AR で面に当てた距離（メートル）÷ 地図のメッシュに当てた距離（地図の単位）」。
+ * 外れ値に強いよう中央値を採る。ありえない値（0 以下・数の無いもの）は除く。1 つも無ければ null。
+ */
+export function surfaceScale(ratios: readonly number[]): number | null {
+  const ok = ratios.filter((r) => Number.isFinite(r) && r > 0).sort((a, b) => a - b);
+  if (ok.length === 0) return null;
+  const mid = ok.length >> 1;
+  return ok.length % 2 ? ok[mid]! : (ok[mid - 1]! + ok[mid]!) / 2;
+}

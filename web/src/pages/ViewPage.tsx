@@ -7,7 +7,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { fetchSceneInfo, localizeFrame, renameScan, requestSplat } from '../api/client';
-import type { LocalizeHint, LocalizeResult, Scan, SceneInfo, ServerConfig } from '../api/types';
+import type { LocalizeOptions, LocalizeResult, Scan, SceneInfo, ServerConfig } from '../api/types';
 import { arSupported } from '../capture/arSupport';
 import { formatBytes } from '../capture/validation';
 import { displayTitle } from '../gallery/gallery';
@@ -24,7 +24,8 @@ import {
   ResetViewIcon,
   SpinnerIcon,
 } from '../ui/icons';
-import type { ArViewController, ArViewState } from '../viewer/arView';
+import type { ArViewController, ArViewMode, ArViewState } from '../viewer/arView';
+import { usePreference } from '../capture/usePreference';
 import { ArViewHud } from '../viewer/ArViewHud';
 import { computeViewFrame } from '../viewer/sceneFrame';
 import { buildDownloads, buildTabs, defaultTab, type TabKey, type ViewerTab } from '../viewer/tabs';
@@ -100,7 +101,7 @@ function Viewer({ scan, splatEnabled }: { scan: Scan; splatEnabled: boolean }) {
           url: active.url,
           info,
           scene: scan.captureMode === 'scene',
-          localize: (image: Blob, signal: AbortSignal, near?: LocalizeHint) => localizeFrame(scan.id, image, signal, near),
+          localize: (image: Blob, signal: AbortSignal, opts: LocalizeOptions) => localizeFrame(scan.id, image, signal, opts),
         }
       : null;
 
@@ -208,6 +209,7 @@ function Viewer({ scan, splatEnabled }: { scan: Scan; splatEnabled: boolean }) {
             onClose={() => ar.ctl.current?.end()}
             onAlign={() => ar.ctl.current?.align()}
             onSeeThrough={() => ar.ctl.current?.toggleSeeThrough()}
+            onMode={ar.setMode}
           />
         )}
       </div>
@@ -410,6 +412,13 @@ function useArView() {
   const root = useRef<HTMLDivElement>(null);
   const ctl = useRef<ArViewController | null>(null);
   const module = useRef<typeof import('../viewer/arView') | null>(null);
+  // 重ねた後の追い方（AR で追う / 照合で追う）。端末に覚える。
+  const [trackWithAR, setTrackWithAR] = usePreference('arView.trackWithAR', false);
+  const mode: ArViewMode = trackWithAR ? 'ar' : 'vps';
+  const setMode = (m: ArViewMode) => {
+    setTrackWithAR(m === 'ar');
+    ctl.current?.setMode(m);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -430,7 +439,7 @@ function useArView() {
     url: string;
     info: SceneInfo;
     scene: boolean;
-    localize: (image: Blob, signal: AbortSignal, near?: LocalizeHint) => Promise<LocalizeResult>;
+    localize: (image: Blob, signal: AbortSignal, opts: LocalizeOptions) => Promise<LocalizeResult>;
   }) => {
     const overlay = root.current;
     if (!overlay || active) return;
@@ -443,6 +452,7 @@ function useArView() {
         meshUrl: target.url,
         info: target.info,
         scene: target.scene,
+        mode,
         localize: target.localize,
         onState: setState,
         onEnded: () => {
@@ -463,5 +473,5 @@ function useArView() {
       });
   };
 
-  return { ok, active, state, notice, root, ctl, start };
+  return { ok, active, state, notice, root, ctl, start, setMode };
 }

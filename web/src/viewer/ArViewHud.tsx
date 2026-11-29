@@ -1,20 +1,26 @@
 // AR で見ている間に、カメラ映像の上に重ねる画面（WebXR の DOM overlay）。
 //
-//   上      閉じる。重ねた後は右に「透かす」
+//   上      閉じる・追い方の切り替え（照合で追う / AR で追う）。重ねた後は右に「透かす」
 //   真ん中  照合中: 経過秒数と目安の輪（メーター）。見つからなかったとき: 理由とやり直し方
 //   下      大きな「重ねる」ボタン（重ねた後は「重ね直す」）。重ねた後は、合わせた状態（一致した特徴点の数・
-//           何秒前に合わせたか・裏で合わせ直している最中か。続けて合わせ直せていなければその旨）
+//           何秒前に合わせたか・裏で合わせ直している最中か。続けて合わせ直せていなければその旨。AR で追うなら大きさ）
 import { useEffect, useRef } from 'react';
-import type { ArViewState } from './arView';
+import type { ArViewMode, ArViewState } from './arView';
 
 interface Props {
   state: ArViewState | null;
   onClose: () => void;
   onAlign: () => void;
   onSeeThrough: () => void;
+  onMode: (mode: ArViewMode) => void;
 }
 
-export function ArViewHud({ state, onClose, onAlign, onSeeThrough }: Props) {
+const modes: { value: ArViewMode; label: string }[] = [
+  { value: 'vps', label: '照合で追う' },
+  { value: 'ar', label: 'AR で追う' },
+];
+
+export function ArViewHud({ state, onClose, onAlign, onSeeThrough, onMode }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const phase = state?.phase ?? 'loading';
 
@@ -35,6 +41,20 @@ export function ArViewHud({ state, onClose, onAlign, onSeeThrough }: Props) {
         <RoundButton label="閉じる" onClick={onClose}>
           <path d="M6 6l12 12M18 6L6 18" />
         </RoundButton>
+        <div className="flex items-center gap-1 rounded-full bg-black/55 p-1" role="radiogroup" aria-label="重ねた後の追い方">
+          {modes.map((m) => (
+            <button
+              key={m.value}
+              type="button"
+              role="radio"
+              aria-checked={state?.mode === m.value}
+              onClick={() => onMode(m.value)}
+              className={`pointer-events-auto min-h-9 rounded-full px-3 text-xs font-semibold ${state?.mode === m.value ? 'bg-paper text-ink' : ''}`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
         {phase === 'overlay' ? (
           <RoundButton label={state?.seeThrough ? '透かすのをやめる' : '透かして実物と見比べる'} onClick={onSeeThrough}>
             <rect x="4" y="4" width="11" height="11" rx="1.5" />
@@ -55,7 +75,9 @@ export function ArViewHud({ state, onClose, onAlign, onSeeThrough }: Props) {
         ) : phase === 'failed' && state?.failure ? (
           <p className="max-w-xs rounded-lg bg-black/70 p-3 text-center text-sm">{state.failure}</p>
         ) : phase === 'ready' ? (
-          <p className="rounded-full bg-black/50 px-3 py-1 text-center text-sm font-semibold">撮ったものに向けて押す</p>
+          <p className="max-w-xs rounded-2xl bg-black/50 px-3 py-1 text-center text-sm font-semibold">
+            {state?.mode === 'ar' ? '撮ったものに向けて押す（床や机が中央に写るように）' : '撮ったものに向けて押す'}
+          </p>
         ) : null}
       </div>
 
@@ -121,23 +143,32 @@ function CheckMeter({ seconds, expected }: { seconds: number; expected: number }
 /** 重ねた後の状態。裏で合わせ直している間は小さな回転の印を付ける。 */
 function FixStatus({ state }: { state: ArViewState }) {
   // 2 回続けて合わせ直せなければ、ずれが溜まっていく。撮ったものに向ければ直ることを伝える。
-  const stuck = state.realignMisses >= 2;
+  const stuck = state.mode === 'vps' && state.realignMisses >= 2;
   const since = state.sinceFixSeconds;
+  const how =
+    state.engine && state.lastSeconds != null
+      ? `${state.engine === 'resident' ? '常駐' : 'CLI'} ${state.lastSeconds.toFixed(1)} 秒`
+      : null;
   return (
-    <span
-      role="status"
-      className={`tabular flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-xs ${stuck ? 'text-amber' : ''}`}
-    >
-      {state.realigning && (
-        <span
-          aria-label="合わせ直し中"
-          className="size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-current border-t-transparent"
-        />
+    <div className="flex flex-col items-center gap-1">
+      <span
+        role="status"
+        className={`tabular flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-xs ${stuck ? 'text-amber' : ''}`}
+      >
+        {state.realigning && (
+          <span
+            aria-label="合わせ直し中"
+            className="size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-current border-t-transparent"
+          />
+        )}
+        {stuck
+          ? '合わせ直せていません。撮ったものに向けてください'
+          : `特徴点 ${state.matches ?? 0} 個で一致${state.mode === 'vps' && since != null ? `・${Math.floor(since)} 秒前` : ''}${how ? `・${how}` : ''}`}
+      </span>
+      {state.mode === 'ar' && state.scaleNote && (
+        <span className="tabular rounded-full bg-black/60 px-3 py-1 text-xs">大きさ {state.scaleNote}</span>
       )}
-      {stuck
-        ? '合わせ直せていません。撮ったものに向けてください'
-        : `特徴点 ${state.matches ?? 0} 個で一致${since != null ? `・${Math.floor(since)} 秒前` : ''}`}
-    </span>
+    </div>
   );
 }
 

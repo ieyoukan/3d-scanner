@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
   blendPose,
+  intrinsicsFromProjection,
   mapForward,
   poseMatrix,
   poseTurnDegrees,
   snapshotAlignment,
   snapshotPose,
   solveAlignment,
+  surfaceScale,
   type ArFix,
   type Vec3,
 } from './arAlign';
@@ -139,5 +141,38 @@ describe('snapshotPose と合わせ直し', () => {
     expect(poseTurnDegrees(blendPose(a, b, 1), b)).toBeLessThan(1e-6);
     // 元の重ね方は変えない。
     expect(a.camera.x).toBe(4);
+  });
+});
+
+describe('intrinsicsFromProjection', () => {
+  it('three.js のカメラの投影行列から、画像の画角（画素）を戻せる', () => {
+    // 縦の画角 73.4°、720×1600 の画像（本番の AR のカメラ画像と同じくらい）
+    const cam = new THREE.PerspectiveCamera(73.4, 720 / 1600, 0.01, 100);
+    cam.updateProjectionMatrix();
+    const k = intrinsicsFromProjection(cam.projectionMatrix.elements, 720, 1600);
+    const f = 800 / Math.tan(THREE.MathUtils.degToRad(73.4 / 2));
+    expect(k.fx).toBeCloseTo(f, 6);
+    expect(k.fy).toBeCloseTo(f, 6);
+    expect(k.cx).toBeCloseTo(360, 6);
+    expect(k.cy).toBeCloseTo(800, 6);
+    // 主点がずれた（非対称な）視錐台でも、点を写した位置と合う。
+    cam.setViewOffset(720, 1600, 30, -20, 720, 1600);
+    const kk = intrinsicsFromProjection(cam.projectionMatrix.elements, 720, 1600);
+    const p = new THREE.Vector3(0.3, -0.2, -2); // カメラの座標（-z が前）
+    const ndc = p.clone().applyMatrix4(cam.projectionMatrix);
+    const u = ((ndc.x + 1) / 2) * 720;
+    const v = ((1 - ndc.y) / 2) * 1600;
+    // COLMAP の約束（y 下、z 前）に直して写す。
+    expect(kk.fx * (p.x / -p.z) + kk.cx).toBeCloseTo(u, 6);
+    expect(kk.fy * (-p.y / -p.z) + kk.cy).toBeCloseTo(v, 6);
+  });
+});
+
+describe('surfaceScale', () => {
+  it('比の中央値。ありえない値は除く', () => {
+    expect(surfaceScale([0.8, 0.82, 5, 0.81, -1, Number.NaN])).toBeCloseTo(0.815, 9);
+    expect(surfaceScale([0.5])).toBe(0.5);
+    expect(surfaceScale([])).toBeNull();
+    expect(surfaceScale([0, Number.POSITIVE_INFINITY])).toBeNull();
   });
 });

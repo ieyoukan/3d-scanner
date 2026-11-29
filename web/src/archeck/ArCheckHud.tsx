@@ -48,6 +48,14 @@ export function ArCheckHud({ state, actual, onActual, onClose, onStart, onMeasur
           ? ([['始点から', `水平 ${m(s.fromStart.horizontal)}・上下 ${signed(s.fromStart.vertical)}`]] as [string, string][])
           : []),
         ['中央まで', `面 ${m(s.hitDistance)}・深度 ${s.depthNote && s.depthDistance == null ? s.depthNote : m(s.depthDistance)}`],
+        ...(s.cameraImage
+          ? ([
+              [
+                'カメラ画像',
+                `${s.cameraImage}${s.intrinsics ? `・fx ${s.intrinsics.fx.toFixed(0)} fy ${s.intrinsics.fy.toFixed(0)} cx ${s.intrinsics.cx.toFixed(0)} cy ${s.intrinsics.cy.toFixed(0)}` : ''}`,
+              ],
+            ] as [string, string][])
+          : []),
         ...(s.readbackMs != null || s.photoMs != null
           ? ([['読み出し', `同期 ${s.readbackMs?.toFixed(1) ?? '—'} ms・写真 ${s.photoMs?.toFixed(0) ?? '—'} ms`]] as [string, string][])
           : []),

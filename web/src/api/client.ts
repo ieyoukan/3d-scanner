@@ -10,7 +10,7 @@ import type {
   ApiErrorDetail,
   CreateScanResult,
   GalleryPage,
-  LocalizeHint,
+  LocalizeOptions,
   LocalizeResult,
   Scan,
   SceneInfo,
@@ -112,18 +112,28 @@ export async function renameScan(id: string, title: string): Promise<string> {
 
 /**
  * 写真1枚を、スキャンの地図に位置合わせする（VPS）。地図のどこから、どちらを向いて撮ったかが返る。
- * サーバーで COLMAP を動かすので、10〜数十秒かかる。
- * 手がかり near（前回分かった位置といまの向き）を付けると、その近くの地図の写真とだけ照合する（数倍速い）。
+ * サーバーは常駐の位置合わせ（pycolmap）で数秒、使えなければ COLMAP の CLI で 10〜数十秒かかる。
+ *   near    前回分かった位置といまの向き。付けると、その近くの地図の写真とだけ照合する（数倍速い）
+ *   camera  写真の画角（AR のカメラの投影行列から）。サーバーは地図のカメラとも比べて確かな方を採る
  */
 export async function localizeFrame(
   scanId: string,
   image: Blob,
   signal?: AbortSignal,
-  near?: LocalizeHint,
+  opts: LocalizeOptions = {},
 ): Promise<LocalizeResult> {
   const form = new FormData();
   form.append('image', image, image.type === 'image/png' ? 'query.png' : 'query.jpg');
-  const query = near ? `?${new URLSearchParams({ near: near.position.join(','), facing: near.forward.join(',') })}` : '';
+  const params = new URLSearchParams();
+  if (opts.near) {
+    params.set('near', opts.near.position.join(','));
+    params.set('facing', opts.near.forward.join(','));
+  }
+  if (opts.camera) {
+    const c = opts.camera;
+    params.set('camera', [c.fx, c.fy, c.cx, c.cy].map((v) => v.toFixed(2)).join(','));
+  }
+  const query = params.toString() ? `?${params}` : '';
   const res = await ensureOk(
     await fetch(`/api/scans/${encodeURIComponent(scanId)}/localize${query}`, { method: 'POST', body: form, signal }),
   );
