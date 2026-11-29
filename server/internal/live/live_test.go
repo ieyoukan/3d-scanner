@@ -87,12 +87,13 @@ func waitStatus(t *testing.T, l *workspace.Live, ok func(Status) bool) Status {
 
 func TestManagerGrowsTheMap(t *testing.T) {
 	m, root := newManager(t, "ok")
+	// 係を動かす前に写真が届いていても（前のプロセスが育てきれずに止まった等）、起動時に拾い直して 1 回だけ育てる。
+	// （知らせも送ると、起動時の拾い直しと重なって 2 回育つことがあり、版が 2 になる。それでも動きとしては正しいが、
+	// テストの結果が揺れるので、ここでは知らせを送らない。）
+	l := newLive(t, root, 3)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go m.Run(ctx)
-
-	l := newLive(t, root, 3)
-	m.Notify(l.ID())
 	st := waitStatus(t, l, func(s Status) bool { return s.Processed == 3 && !s.Working })
 	if st.Registered != 3 || st.Points != 300 || st.Version != 1 || st.Images != 3 || st.Error != "" {
 		t.Fatalf("1 回目 = %+v", st)
@@ -109,10 +110,10 @@ func TestManagerGrowsTheMap(t *testing.T) {
 
 func TestManagerReportsFailure(t *testing.T) {
 	m, root := newManager(t, "fail")
+	l := newLive(t, root, 2)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go m.Run(ctx)
-	l := newLive(t, root, 2)
 	m.Notify(l.ID())
 	st := waitStatus(t, l, func(s Status) bool { return s.Error != "" && !s.Working })
 	if st.Processed != 0 || st.Images != 2 {
