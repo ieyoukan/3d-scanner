@@ -1120,3 +1120,42 @@ func (s *Server) pipelineFor(ctx context.Context) PipelineInfo {
 	}
 	return s.pipeline
 }
+
+// ---------------------------------------------------------------------------
+// AR の検証の記録
+// ---------------------------------------------------------------------------
+
+// maxArLogBytes は「AR の検証」の記録 1 件の上限。0.1 秒ごとの記録で 10 分ほど（約 1MB）の数倍。
+const maxArLogBytes = 4 << 20
+
+// handleSaveArLog は「AR の検証」画面の記録（JSON）を保存する（POST /api/ar-logs）。
+// 中身は端末の AR が測った位置の時系列など。サーバーは形を確かめず、JSON として正しければそのまま残す
+// （調べるときに PVC の ar-logs/ から読む）。
+func (s *Server) handleSaveArLog(w http.ResponseWriter, r *http.Request) {
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "application/json で送信してください。")
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxArLogBytes))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "too_large", "記録が大きすぎます。")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "bad_request", "記録を受け取れませんでした。")
+		return
+	}
+	if !json.Valid(body) {
+		writeError(w, http.StatusBadRequest, "bad_json", "記録の形式（JSON）が正しくありません。")
+		return
+	}
+	id, err := s.root.SaveArLog(body, time.Now())
+	if err != nil {
+		s.log.Error("AR の検証の記録を保存できません", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal", "記録を保存できませんでした。")
+		return
+	}
+	s.log.Info("AR の検証の記録", "id", id, "bytes", len(body))
+	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
+}

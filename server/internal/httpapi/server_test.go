@@ -1019,3 +1019,21 @@ func TestSceneMode(t *testing.T) {
 		t.Errorf("maxSceneImages = %d", cfg.Limits.MaxSceneImages)
 	}
 }
+
+func TestSaveArLog(t *testing.T) {
+	e := newTestEnv(t, nil)
+	json := header("Content-Type", "application/json")
+	rec := e.do("POST", "/api/ar-logs", strings.NewReader(`{"samples":[{"t":0,"p":[0,0,0]}]}`), json)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("ar-logs = %d %s", rec.Code, rec.Body.String())
+	}
+	id := decode[map[string]string](t, rec)["id"]
+	if b, err := os.ReadFile(filepath.Join(e.server.root.ArLogsDir(), id+".json")); err != nil || !strings.Contains(string(b), "samples") {
+		t.Fatalf("保存した記録 = %q, %v", b, err)
+	}
+	wantError(t, e.do("POST", "/api/ar-logs", strings.NewReader(`{"samples":`), json), http.StatusBadRequest, "bad_json")
+	wantError(t, e.do("POST", "/api/ar-logs", strings.NewReader(`{}`), header("Content-Type", "text/plain")), http.StatusUnsupportedMediaType, "unsupported_media_type")
+	big := `{"x":"` + strings.Repeat("a", maxArLogBytes) + `"}`
+	wantError(t, e.do("POST", "/api/ar-logs", strings.NewReader(big), json), http.StatusRequestEntityTooLarge, "too_large")
+	wantError(t, e.do("POST", "/api/ar-logs", strings.NewReader(`{}`), json, header("Origin", "https://evil.example")), http.StatusForbidden, "cross_origin")
+}

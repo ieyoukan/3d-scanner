@@ -3,12 +3,13 @@
 //   2. URL に応じて表示する画面を選ぶ（ルーティング）
 // アクセス制限はこのアプリでは行わない（前段の Cloudflare Access などに任せる）。
 //
-// 画面は5つ:
+// 画面は6つ:
 //   /                   撮影・確認・送信
 //   /gallery            これまでに作った3Dデータの一覧
 //   /scans/:id          処理の進行状況
 //   /scans/:id/view     3Dビューア
 //   /scans/:id/resume   続きを撮る（位置合わせ＝VPS をしながら撮り足し、作り直す）
+//   /ar-check           AR の検証（AR が測る位置が実際の動きと合っているかを、設定を変えながら確かめる）
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
 import { fetchConfig } from './api/client';
@@ -23,6 +24,8 @@ import { SpinnerIcon } from './ui/icons';
 // 3Dビューアは three.js と PlayCanvas を含み、数MBある。lazy にすると、
 // ビューア画面を開くまでそのコードを読み込まない。撮影画面（モバイル回線で開くことが多い）が軽くなる。
 const ViewPage = lazy(() => import('./pages/ViewPage').then((m) => ({ default: m.ViewPage })));
+// AR の検証も three.js を含むので、開くまで読み込まない。
+const ArCheckPage = lazy(() => import('./pages/ArCheckPage').then((m) => ({ default: m.ArCheckPage })));
 
 type Boot =
   | { kind: 'loading' }
@@ -62,6 +65,7 @@ export function App() {
           <Route path="/scans/:id" element={<ScanPage config={config} />} />
           <Route path="/scans/:id/view" element={<ViewPage config={config} />} />
           <Route path="/scans/:id/resume" element={<ResumePage config={config} />} />
+          <Route path="/ar-check" element={<ArCheckPage />} />
           <Route
             path="*"
             element={

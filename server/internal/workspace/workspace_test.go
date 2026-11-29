@@ -2,9 +2,12 @@ package workspace
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ieyoukan/3d-scanner/server/internal/scan"
 )
@@ -285,5 +288,37 @@ func TestTempDir(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("一時ディレクトリが残っている: %v", err)
+	}
+}
+
+func TestSaveArLogKeepsTheNewest(t *testing.T) {
+	root, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	var first, last string
+	for i := 0; i < MaxArLogs+3; i++ {
+		id, err := root.SaveArLog([]byte(fmt.Sprintf(`{"n":%d}`, i)), start.Add(time.Duration(i)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = id
+		}
+		last = id
+	}
+	if !strings.HasPrefix(first, "20261129T100000Z-") {
+		t.Fatalf("名前 = %q", first)
+	}
+	entries, _ := os.ReadDir(root.ArLogsDir())
+	if len(entries) != MaxArLogs {
+		t.Fatalf("残っている数 = %d", len(entries))
+	}
+	if _, err := os.Stat(filepath.Join(root.ArLogsDir(), first+".json")); !os.IsNotExist(err) {
+		t.Fatal("いちばん古い記録が消えていない")
+	}
+	if b, _ := os.ReadFile(filepath.Join(root.ArLogsDir(), last+".json")); string(b) != fmt.Sprintf(`{"n":%d}`, MaxArLogs+2) {
+		t.Fatalf("最新の記録の中身 = %q", b)
 	}
 }

@@ -140,3 +140,11 @@ export function fetchSceneInfo(url: string, signal?: AbortSignal): Promise<Scene
 }
 
 export type { CreateScanResult };
+
+/** 「AR の検証」の記録を送る（サーバーの ar-logs/ に残る）。保存した名前が返る。 */
+export async function saveArLog(log: unknown): Promise<string> {
+  const res = await ensureOk(
+    await fetch('/api/ar-logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(log) }),
+  );
+  return ((await res.json()) as { id: string }).id;
+}
