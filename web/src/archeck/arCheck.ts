@@ -14,6 +14,8 @@
 //   中央まで 面や特徴点に当てた距離（hit test）と深度（depth-sensing）。メジャーで測った距離と比べる
 //   目印     タップした所に置く。白い箱は座標に置いたまま、琥珀色の枠はアンカーに貼り付けたもの。
 //            追跡が正しければ、歩き回っても両方とも実物の同じ所に留まる
+//   点       深度で点を積む設定なら、深度を世界の座標に起こして 2cm の格子に積み、点群として描く（depthCloud.ts）。
+//            撮りながら形が育つ（リアルタイムに形を作る方式の 1 つ目）。AR の位置がずれると二重・にじみになる
 // 道の線は、カメラの通った所を 40cm 下げて描く（目の高さのままだと、線を真横から見て見えにくい）。
 //
 // 記録（0.1 秒ごとの位置と向き・出来事・区間・まとめ）は log() で取り出し、サーバーに送って調べる。
@@ -22,6 +24,7 @@ import { cameraImageOf, makeGrabber } from '../capture/arCamera';
 import { createPlacer } from '../capture/arPlacement';
 import { frameFromVideoFrame, releaseFrame } from '../capture/frames';
 import { intrinsicsFromProjection } from '../resume/arAlign';
+import { heightColor, sampleGrid, transformPoint, unprojectDepth, VoxelCloud } from './depthCloud';
 import { FrameMeter, PathMeter, RecentAverage, segment, type Segment, type V3 } from './measure';
 import type { ArCheckSettings } from './settings';
 
@@ -62,6 +65,9 @@ export interface ArCheckState {
   anchorNote: string | null;
   segments: Segment[];
   features: string[];
+  /** 積んだ点の数（深度で点を積まないなら null）と、上限に達したか。 */
+  cloudPoints: number | null;
+  cloudFull: boolean;
 }
 
 export interface ArCheckSample {
@@ -77,7 +83,7 @@ export interface ArCheckSample {
 
 export interface ArCheckEvent {
   t: number;
-  kind: 'lost' | 'found' | 'reset' | 'start' | 'measure' | 'marker' | 'anchor' | 'end';
+  kind: 'lost' | 'found' | 'reset' | 'start' | 'measure' | 'marker' | 'anchor' | 'cloud-clear' | 'end';
   [key: string]: unknown;
 }
 
@@ -106,6 +112,7 @@ export interface ArCheckLog {
     jumps: number;
     readbackMs: number | null;
     photoMs: number | null;
+    cloudPoints: number | null;
   };
   segments: Segment[];
   events: ArCheckEvent[];
@@ -119,6 +126,8 @@ export interface ArCheckController {
   measure(actual: number): void;
   /** 照準（無ければ 1m 前）に目印を置く。 */
   placeMarker(): void;
+  /** 積んだ点を消す。 */
+  clearCloud(): void;
   end(): void;
   log(): ArCheckLog;
 }
@@ -130,6 +139,11 @@ const trailMax = 6000;
 const trailDrop = 0.4;
 /** 照準が面に当たっていないとき、目印を置く前方の距離（メートル）。 */
 const markerAhead = 1;
+/** 深度から点を積む間隔（ミリ秒）と、1 回に読む格子（cloudGrid × cloudGrid）、積む距離の範囲（メートル）。 */
+const cloudIntervalMs = 150;
+const cloudGrid = 24;
+const cloudNear = 0.2;
+const cloudFar = 4;
 
 const round = (v: number, digits = 4) => Math.round(v * 10 ** digits) / 10 ** digits;
 
@@ -219,6 +233,21 @@ export async function startArCheck(opts: {
   );
   anchorBox.visible = false;
   scene.add(anchorBox);
+  const cloud = new VoxelCloud();
+  const cloudGeometry = new THREE.BufferGeometry();
+  const cloudPositions = new THREE.BufferAttribute(cloud.positions, 3);
+  const cloudColors = new THREE.BufferAttribute(cloud.colors, 3);
+  cloudPositions.setUsage(THREE.DynamicDrawUsage);
+  cloudColors.setUsage(THREE.DynamicDrawUsage);
+  cloudGeometry.setAttribute('position', cloudPositions);
+  cloudGeometry.setAttribute('color', cloudColors);
+  cloudGeometry.setDrawRange(0, 0);
+  const cloudPoints = new THREE.Points(cloudGeometry, new THREE.PointsMaterial({ size: 0.015, vertexColors: true }));
+  cloudPoints.frustumCulled = false;
+  scene.add(cloudPoints);
+  const grid = sampleGrid(cloudGrid);
+  const cloudOn = s.depthCloud && depthOn;
+  let lastCloud = -Infinity;
 
   // ---- 測る量 ----
   const startedAt = new Date().toISOString();
@@ -297,6 +326,8 @@ export async function startArCheck(opts: {
     anchorNote,
     segments: [...segments],
     features,
+    cloudPoints: cloudOn ? cloud.count : null,
+    cloudFull: cloud.full,
   });
 
   const emit = (force = false) => {
@@ -316,19 +347,60 @@ export async function startArCheck(opts: {
     trailGeometry.attributes.position!.needsUpdate = true;
   }
 
-  function readDepth(frame: XRFrame, view: XRView): number | null {
+  type CpuDepth = { width: number; height: number; getDepthInMeters(x: number, y: number): number };
+
+  /** そのフレームの深度（読めなければ null）。 */
+  function depthOf(frame: XRFrame, view: XRView): CpuDepth | null {
     if (!depthOn) return null;
     try {
-      const info = (frame as XRFrame & { getDepthInformation?: (v: XRView) => { width: number; height: number; getDepthInMeters(x: number, y: number): number } | undefined })
-        .getDepthInformation?.(view);
+      const info = (frame as XRFrame & { getDepthInformation?: (v: XRView) => CpuDepth | undefined }).getDepthInformation?.(view);
       if (!info) return null;
       depthNote = `${depthDataFormat ?? ''} ${info.width}×${info.height}`.trim();
-      const d = info.getDepthInMeters(0.5, 0.5);
-      return d > 0 ? d : null;
+      return info;
     } catch (err) {
       depthNote = `深度を読めません（${err instanceof Error ? err.message : '不明'}）`;
       return null;
     }
+  }
+
+  /** 画面の中央までの深さ。 */
+  function centerDepth(info: CpuDepth | null): number | null {
+    if (!info) return null;
+    try {
+      const d = info.getDepthInMeters(0.5, 0.5);
+      return d > 0 ? d : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 深度を世界の座標に起こして積む。 */
+  function addCloud(info: CpuDepth, view: XRView) {
+    if (cloud.full) return;
+    const start = cloud.count;
+    const proj = view.projectionMatrix;
+    const pose = view.transform.matrix;
+    const base = origin ? origin[1] : 0;
+    for (const [u, v] of grid) {
+      let d: number;
+      try {
+        d = info.getDepthInMeters(u, v);
+      } catch {
+        continue;
+      }
+      if (!(d >= cloudNear && d <= cloudFar)) continue;
+      const w = transformPoint(pose, unprojectDepth(u, v, d, proj));
+      // 高さで色を付ける（最初に位置が分かった所＝目の高さから、1.6m 下〜0.4m 上）。
+      cloud.add(w, heightColor(w[1], base - 1.6, base + 0.4));
+    }
+    const added = cloud.count - start;
+    if (added <= 0) return;
+    for (const a of [cloudPositions, cloudColors]) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(start * 3, added * 3);
+      a.needsUpdate = true;
+    }
+    cloudGeometry.setDrawRange(0, cloud.count);
   }
 
   /** AR で撮るのと同じ負荷（カメラ画像の読み出し）をかける。 */
@@ -436,6 +508,7 @@ export async function startArCheck(opts: {
         jumps: path.jumps,
         readbackMs: readMs.value === null ? null : round(readMs.value, 1),
         photoMs: photoAvg.value === null ? null : round(photoAvg.value, 1),
+        cloudPoints: cloudOn ? cloud.count : null,
       },
       segments: segments.map((g) => ({
         actual: g.actual,
@@ -456,6 +529,7 @@ export async function startArCheck(opts: {
     placer?.dispose();
     grab?.dispose();
     trailGeometry.dispose();
+    cloudGeometry.dispose();
     renderer.dispose();
     opts.onEnded(buildLog());
   });
@@ -490,7 +564,12 @@ export async function startArCheck(opts: {
       if (tracking) addTrail(current);
       placer?.update(frame, refSpace, tracking ? { pos, quat: q, fwd } : null, t);
       hitDistance = placer?.hitDistance ?? null;
-      depthDistance = readDepth(frame, view);
+      const depth = depthOf(frame, view);
+      depthDistance = centerDepth(depth);
+      if (cloudOn && depth && tracking && t - lastCloud >= cloudIntervalMs) {
+        lastCloud = t;
+        addCloud(depth, view);
+      }
       load(view, t);
       if (markerRequested) {
         markerRequested = false;
@@ -543,6 +622,12 @@ export async function startArCheck(opts: {
     },
     placeMarker() {
       markerRequested = true;
+    },
+    clearCloud() {
+      cloud.clear();
+      cloudGeometry.setDrawRange(0, 0);
+      event('cloud-clear');
+      emit(true);
     },
     end() {
       if (!ended) void session.end().catch(() => {});

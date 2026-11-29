@@ -15,6 +15,7 @@ import {
   saveSettings,
   scoreChoices,
   withCameraAccess,
+  withDepth,
   type ArCheckSettings,
   type ReferenceSpace,
 } from '../archeck/settings';
@@ -122,6 +123,9 @@ export function ArCheckPage() {
             <li>始めの印に戻り、「戻った」を選んで測る（どれだけずれたか）。</li>
             <li>机などに「目印を置く」。歩き回っても、目印が実物の同じ所に留まっているかを見る。</li>
           </ol>
+          <p className="text-mute">
+            「深度で点を積む」をオンにすると、撮りながら形が点で育っていきます。AR の位置がずれると、同じ物が二重になります。
+          </p>
           <p className="text-mute">終わると記録をサーバーに送ります（端末に保存もできます）。</p>
         </section>
 
@@ -179,7 +183,12 @@ export function ArCheckPage() {
               <Toggle
                 label="深度（depth-sensing）で中央までの距離を出す"
                 checked={settings.depth}
-                onChange={(on) => setSettings({ ...settings, depth: on })}
+                onChange={(on) => setSettings(withDepth(settings, on))}
+              />
+              <Toggle
+                label="深度で点を積む（撮りながら形を作る。サーバーを使わない）"
+                checked={settings.depthCloud}
+                onChange={(on) => setSettings(withDepth(settings, settings.depth || on, on))}
               />
               <Toggle
                 label="面や特徴点に当てる（hit-test）"
@@ -224,6 +233,7 @@ export function ArCheckPage() {
             onStart={() => ctl.current?.setStart()}
             onMeasure={() => ctl.current?.measure(actual)}
             onMarker={() => ctl.current?.placeMarker()}
+            onClearCloud={() => ctl.current?.clearCloud()}
           />
         )}
       </div>

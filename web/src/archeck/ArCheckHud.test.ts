@@ -32,6 +32,8 @@ const state = (extra: Partial<ArCheckState> = {}): ArCheckState => ({
   anchorNote: null,
   segments: [],
   features: ['local', 'dom-overlay'],
+  cloudPoints: null,
+  cloudFull: false,
   ...extra,
 });
 
@@ -45,6 +47,7 @@ const render = (s: ArCheckState | null) =>
       onStart: () => {},
       onMeasure: () => {},
       onMarker: () => {},
+      onClearCloud: () => {},
     }),
   );
 
@@ -59,6 +62,14 @@ describe('ArCheckHud', () => {
     expect(html).toMatch(/disabled=""[^>]*>ここまでを測る/);
     expect(html).not.toContain('読み出し');
     expect(html).not.toContain('目印のずれ');
+    expect(html).not.toContain('点を消す');
+  });
+
+  it('深度で点を積むなら、点の数と「点を消す」を出す', () => {
+    const html = render(state({ cloudPoints: 12345 }));
+    expect(html).toContain('12,345 点（2cm 格子）');
+    expect(html).toContain('点を消す');
+    expect(render(state({ cloudPoints: 200000, cloudFull: true }))).toContain('200,000 点（上限）');
   });
 
   it('始点・区間・読み出し・目印のずれを出す。見失っている間はボタンを押せない', () => {

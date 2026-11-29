@@ -15,6 +15,7 @@ interface Props {
   onStart: () => void;
   onMeasure: () => void;
   onMarker: () => void;
+  onClearCloud: () => void;
 }
 
 /** メジャーで測る距離の選択肢（メートル）。0 は「元の場所に戻った」。 */
@@ -23,7 +24,7 @@ export const actualChoices = [0, 0.5, 1, 2, 3];
 const m = (v: number | null | undefined, digits = 2) => (v == null ? '—' : `${v.toFixed(digits)} m`);
 const signed = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} m`;
 
-export function ArCheckHud({ state, actual, onActual, onClose, onStart, onMeasure, onMarker }: Props) {
+export function ArCheckHud({ state, actual, onActual, onClose, onStart, onMeasure, onMarker, onClearCloud }: Props) {
   const root = useRef<HTMLDivElement>(null);
 
   // ボタンを押したときに、AR の「画面のタップ」（目印を置く）が起きないようにする。
@@ -58,6 +59,9 @@ export function ArCheckHud({ state, actual, onActual, onClose, onStart, onMeasur
           : []),
         ...(s.readbackMs != null || s.photoMs != null
           ? ([['読み出し', `同期 ${s.readbackMs?.toFixed(1) ?? '—'} ms・写真 ${s.photoMs?.toFixed(0) ?? '—'} ms`]] as [string, string][])
+          : []),
+        ...(s.cloudPoints != null
+          ? ([['点', `${s.cloudPoints.toLocaleString('en-US')} 点（${s.cloudFull ? '上限' : '2cm 格子'}）`]] as [string, string][])
           : []),
         ...(s.markerPlaced
           ? ([['目印のずれ', s.anchorNote ?? (s.anchorDrift == null ? '—' : `${(s.anchorDrift * 100).toFixed(1)} cm（アンカーとの差）`)]] as [
@@ -124,7 +128,7 @@ export function ArCheckHud({ state, actual, onActual, onClose, onStart, onMeasur
             </button>
           ))}
         </div>
-        <div className="grid grid-cols-3 gap-2">
+        <div className={`grid gap-2 ${s?.cloudPoints != null ? 'grid-cols-4' : 'grid-cols-3'}`}>
           <HudButton onClick={onStart} disabled={!s?.tracking}>
             始点にする
           </HudButton>
@@ -134,6 +138,11 @@ export function ArCheckHud({ state, actual, onActual, onClose, onStart, onMeasur
           <HudButton onClick={onMarker} disabled={!s?.tracking}>
             目印を置く
           </HudButton>
+          {s?.cloudPoints != null && (
+            <HudButton onClick={onClearCloud} disabled={s.cloudPoints === 0}>
+              点を消す
+            </HudButton>
+          )}
         </div>
         <p className="text-center text-xs text-paper/80 drop-shadow">画面をタップしても、照準の所に目印を置けます</p>
       </div>

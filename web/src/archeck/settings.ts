@@ -5,7 +5,9 @@
 //   cameraAccess    カメラ画像を受け取る（WebXR の camera-access）。AR で撮る・AR で見るは必ず使っている
 //   scoreMs         カメラ画像を GPU から同期で読み出す間隔（0 で無し）。AR で撮るは 45ms ごとにしている
 //   photoMs         写真の大きさで描いて非同期で読み出す間隔（0 で無し）。AR で撮るは区間ごと（だいたい 0.5 秒）
-//   depth           深度（WebXR の depth-sensing）。画面の中央までの距離を出す。リアルタイムに形を作る方式の下調べにもなる
+//   depth           深度（WebXR の depth-sensing）。画面の中央までの距離を出す
+//   depthCloud      深度を世界の座標に起こして 2cm の格子に積み、点群として AR の中に描く（リアルタイムに形を作る方式の
+//                   1 つ目。サーバーを使わない）。AR の位置がずれると、同じ物が二重・にじみになって見える
 //   hitTest         面や特徴点に当てて、画面の中央までの距離を出す・目印を置く
 //   anchors         目印をアンカーで貼り付け、AR の推定の直しでどれだけ動いたかを出す
 // 上の 3 つ（cameraAccess・scoreMs・photoMs）を外したり付けたりして、AR の位置の狂いがこのアプリの負荷のせいかを切り分ける。
@@ -20,6 +22,7 @@ export interface ArCheckSettings {
   photoMs: number;
   photoEdge: number;
   depth: boolean;
+  depthCloud: boolean;
   hitTest: boolean;
   anchors: boolean;
 }
@@ -41,6 +44,7 @@ const base: ArCheckSettings = {
   photoMs: 0,
   photoEdge,
   depth: false,
+  depthCloud: false,
   hitTest: true,
   anchors: true,
 };
@@ -108,7 +112,8 @@ export function normalize(v: unknown): ArCheckSettings {
     scoreMs: num('scoreMs', 0, 5000),
     photoMs: num('photoMs', 0, 10000),
     photoEdge: num('photoEdge', 256, 4096),
-    depth: bool('depth'),
+    depth: bool('depth') || bool('depthCloud'),
+    depthCloud: bool('depthCloud'),
     hitTest: bool('hitTest'),
     anchors: bool('anchors'),
   };
@@ -117,6 +122,11 @@ export function normalize(v: unknown): ArCheckSettings {
 /** どのプリセットと同じか（どれとも違えば null）。 */
 export function presetOf(s: ArCheckSettings): Preset | null {
   return presets.find((p) => JSON.stringify(p.settings) === JSON.stringify(s)) ?? null;
+}
+
+/** 点を積むには深度が要る。深度を切ったら点を積むのもやめる。 */
+export function withDepth(s: ArCheckSettings, depth: boolean, cloud = s.depthCloud && depth): ArCheckSettings {
+  return { ...s, depth: depth || cloud, depthCloud: cloud };
 }
 
 /** 読み出しはカメラ画像が無いとできない。カメラ画像を切ったら読み出しも無しにする。 */
