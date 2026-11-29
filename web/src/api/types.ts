@@ -205,6 +205,13 @@ export interface LocalizeHint {
   forward: readonly [number, number, number];
 }
 
+/** 位置合わせに付けるもの（どれも省略できる）。 */
+export interface LocalizeOptions {
+  near?: LocalizeHint;
+  /** 写真の画角（画素。COLMAP の約束）。 */
+  camera?: { fx: number; fy: number; cx: number; cy: number };
+}
+
 /** 位置合わせ（VPS）の結果（POST /api/scans/:id/localize）。座標は地図（scene.json と同じ）の座標系。 */
 export interface LocalizeResult {
   localized: boolean;
@@ -221,6 +228,8 @@ export interface LocalizeResult {
   comparedImages: number;
   mapImages: number;
   durationMs: number;
+  /** 使った方式（resident: 常駐の位置合わせ、cli: COLMAP の CLI）。 */
+  engine?: 'resident' | 'cli';
   /** そのまま表示できる説明。 */
   message: string;
 }

@@ -21,6 +21,7 @@ import * as THREE from 'three';
 import { cameraImageOf, makeGrabber } from '../capture/arCamera';
 import { createPlacer } from '../capture/arPlacement';
 import { frameFromVideoFrame, releaseFrame } from '../capture/frames';
+import { intrinsicsFromProjection } from '../resume/arAlign';
 import { FrameMeter, PathMeter, RecentAverage, segment, type Segment, type V3 } from './measure';
 import type { ArCheckSettings } from './settings';
 
@@ -47,6 +48,11 @@ export interface ArCheckState {
   depthNote: string | null;
   /** カメラ画像の大きさ（受け取っていなければ null）。 */
   cameraImage: string | null;
+  /**
+   * 投影行列から求めた、カメラ画像の画角（画素）。位置合わせに送る画角と同じ求め方。
+   * SfM が求めた焦点距離（例: 720×1600 で 1089）と比べると、送る画角が合っているかが分かる。
+   */
+  intrinsics: { fx: number; fy: number; cx: number; cy: number } | null;
   /** 同期の読み出し 1 回の時間と、写真の読み出し（JPEG まで）1 回の時間（ミリ秒、直近の平均）。 */
   readbackMs: number | null;
   photoMs: number | null;
@@ -86,6 +92,7 @@ export interface ArCheckLog {
   depthUsage: string | null;
   depthDataFormat: string | null;
   cameraImage: string | null;
+  intrinsics: { fx: number; fy: number; cx: number; cy: number } | null;
   summary: {
     durationSeconds: number;
     averageFps: number;
@@ -239,6 +246,7 @@ export async function startArCheck(opts: {
   let hitDistance: number | null = null;
   let depthDistance: number | null = null;
   let cameraImage: string | null = null;
+  let intrinsics: ArCheckState['intrinsics'] = null;
   let lastScore = -Infinity;
   let lastPhoto = -Infinity;
   let lastImageCheck = -Infinity;
@@ -281,6 +289,7 @@ export async function startArCheck(opts: {
     depthDistance,
     depthNote,
     cameraImage,
+    intrinsics,
     readbackMs: readMs.value,
     photoMs: photoAvg.value,
     markerPlaced: marker.visible,
@@ -335,6 +344,8 @@ export async function startArCheck(opts: {
       return;
     }
     cameraImage = `${image.width}×${image.height}`;
+    const k = intrinsicsFromProjection(view.projectionMatrix, image.width, image.height);
+    intrinsics = { fx: round(k.fx, 1), fy: round(k.fy, 1), cx: round(k.cx, 1), cy: round(k.cy, 1) };
     if (s.scoreMs > 0 && t - lastScore >= s.scoreMs) {
       lastScore = t;
       const a = performance.now();
@@ -411,6 +422,7 @@ export async function startArCheck(opts: {
       depthUsage,
       depthDataFormat,
       cameraImage,
+      intrinsics,
       summary: {
         durationSeconds: round(duration, 1),
         averageFps: duration > 0 ? round(frameCount / duration, 1) : 0,

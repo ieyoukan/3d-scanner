@@ -24,6 +24,7 @@ const state = (extra: Partial<ArCheckState> = {}): ArCheckState => ({
   depthDistance: null,
   depthNote: '深度に対応していません',
   cameraImage: null,
+  intrinsics: null,
   readbackMs: null,
   photoMs: null,
   markerPlaced: false,
@@ -67,6 +68,8 @@ describe('ArCheckHud', () => {
         fromStart: segment([0, 0, 0], [1, 0.05, 0], 0),
         segments: [segment([0, 0, 0], [0.97, 0, 0], 1)],
         readbackMs: 6.24,
+        cameraImage: '720×1600',
+        intrinsics: { fx: 1089.2, fy: 1089.2, cx: 360, cy: 800.4 },
         photoMs: 80.4,
         markerPlaced: true,
         anchorDrift: 0.012,
@@ -76,6 +79,7 @@ describe('ArCheckHud', () => {
     expect(html).toContain('水平 1.00 m・上下 +0.05 m');
     expect(html).toContain('1 m 歩いて 0.97 m（-3%）');
     expect(html).toContain('同期 6.2 ms・写真 80 ms');
+    expect(html).toContain('720×1600・fx 1089 fy 1089 cx 360 cy 800');
     expect(html).toContain('1.2 cm（アンカーとの差）');
     expect(html).toMatch(/disabled=""[^>]*>始点にする/);
   });
