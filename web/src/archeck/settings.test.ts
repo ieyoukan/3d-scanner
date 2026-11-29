@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultSettings, loadSettings, normalize, presetOf, presets, saveSettings, withCameraAccess } from './settings';
+import { defaultSettings, loadSettings, normalize, presetOf, presets, saveSettings, withCameraAccess, withDepth } from './settings';
 
 const memory = () => {
   const m = new Map<string, string>();
@@ -28,6 +28,12 @@ describe('AR の検証の設定', () => {
   it('プリセットと同じかが分かる', () => {
     for (const p of presets) expect(presetOf(p.settings)?.key).toBe(p.key);
     expect(presetOf({ ...defaultSettings, depth: true })).toBeNull();
+  });
+
+  it('点を積むなら深度も使う。深度を切ると点を積むのもやめる', () => {
+    expect(withDepth(defaultSettings, false, true)).toMatchObject({ depth: true, depthCloud: true });
+    expect(withDepth({ ...defaultSettings, depth: true, depthCloud: true }, false)).toMatchObject({ depth: false, depthCloud: false });
+    expect(normalize({ depthCloud: true })).toMatchObject({ depth: true, depthCloud: true });
   });
 
   it('カメラ画像を切ると、読み出しも無しになる', () => {
