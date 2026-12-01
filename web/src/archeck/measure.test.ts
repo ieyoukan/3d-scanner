@@ -2,18 +2,38 @@ import { describe, expect, it } from 'vitest';
 import { describeSegment, FrameMeter, PathMeter, RecentAverage, segment } from './measure';
 
 describe('PathMeter', () => {
-  it('歩いた道のり・高さの幅・速さを数える。手の揺れは数えない', () => {
+  it('歩いた道のり・高さの幅・速さを数える', () => {
     const m = new PathMeter();
-    // 0.5 秒で x 方向へ 0.5m（秒速 1m）、60fps
-    for (let i = 0; i <= 30; i++) m.add(i * (1000 / 60), [i / 60, 1.5 + (i % 2) * 0.001, 0], true);
-    expect(m.length).toBeCloseTo(0.5, 2);
+    // 1 秒で x 方向へ 1m（秒速 1m）、60fps。高さは 1mm ずつ上下する
+    for (let i = 0; i <= 60; i++) m.add(i * (1000 / 60), [i / 60, 1.5 + (i % 2) * 0.001, 0], true);
+    expect(m.length).toBeCloseTo(1, 2);
+    expect(m.rawLength).toBeCloseTo(1, 2);
     expect(m.heightRange).toBeCloseTo(0.001, 6);
     expect(m.maxSpeed).toBeGreaterThan(0.9);
     expect(m.maxSpeed).toBeLessThan(1.1);
     expect(m.jumps).toBe(0);
-    const before = m.length;
-    for (let i = 0; i < 50; i++) m.add(600 + i * 16, [0.5 + (i % 2) * 0.001, 1.5, 0], true); // 1mm の揺れ
-    expect(m.length).toBeCloseTo(before, 6);
+  });
+
+  it('立っているだけなら、位置の細かいぶれや手の揺れは道のりに入らない（揺れ込みには入る）', () => {
+    const m = new PathMeter();
+    // 30fps で 20 秒。位置が 1 フレームごとに ±3mm ぶれ、手が 2 秒周期で左右に ±4cm 揺れる
+    for (let i = 0; i < 600; i++) {
+      const t = i * (1000 / 30);
+      const sway = 0.04 * Math.sin((2 * Math.PI * t) / 2000);
+      const noise = i % 2 ? 0.003 : -0.003;
+      m.add(t, [sway + noise, 1.5 + noise, noise], true);
+    }
+    // 前に数えた所（最初の所）からの残りの分（数 cm）だけ
+    expect(m.length).toBeLessThan(0.05);
+    // 前の数え方だと、30cm も動いていないのに何 m にもなる
+    expect(m.rawLength).toBeGreaterThan(3);
+  });
+
+  it('上下の動きは道のりに入らず、高さの幅に出る', () => {
+    const m = new PathMeter();
+    for (let i = 0; i <= 30; i++) m.add(i * 33, [0, 1 + i / 60, 0], true); // 0.5m 上がる
+    expect(m.length).toBe(0);
+    expect(m.heightRange).toBeCloseTo(0.5, 6);
   });
 
   it('1 フレームで 30cm 以上の動きは飛びと数える。見失っている間と、見つけ直した直後は数えない', () => {
@@ -25,6 +45,10 @@ describe('PathMeter', () => {
     m.add(48, [9, 0, 0], true); // 見つけ直した: ここからまた数える
     expect(m.jumps).toBe(1);
     expect(m.length).toBeCloseTo(1, 6);
+    m.add(64, [9.05, 0, 0], true);
+    m.add(80, [0, 0, 0], false); // 見失う前の 5cm は残る
+    m.add(96, [3, 0, 0], true);
+    expect(m.length).toBeCloseTo(1.05, 6);
   });
 });
 

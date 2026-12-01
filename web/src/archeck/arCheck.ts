@@ -9,8 +9,10 @@
 //
 // 画面で分かること:
 //   追跡     見失った回数と時間（emulatedPosition）、座標の基準のリセット（reset イベント）、フレームの詰まり
-//   位置     高さの変化と幅、歩いた道のり、速さの最大、1 フレームでの飛び
-//   区間     「始点にする」から「ここまでを測る」までの距離。床にメジャーで測った距離と比べる
+//   位置     高さの変化と幅、歩いた道のり（と、手の揺れや位置のぶれも足した揺れ込みの道のり。measure.ts）、
+//            速さの最大、1 フレームでの飛び
+//   区間     始点（最初に位置が分かった所。「始点にする」で置き直せる）からの水平・上下の距離。
+//            「ここまでを測る」で、床にメジャーで測った距離と比べる
 //   中央まで 面や特徴点に当てた距離（hit test）と深度（depth-sensing）。メジャーで測った距離と比べる
 //   目印     タップした所に置く。白い箱は座標に置いたまま、琥珀色の枠はアンカーに貼り付けたもの。
 //            追跡が正しければ、歩き回っても両方とも実物の同じ所に留まる
@@ -40,7 +42,10 @@ export interface ArCheckState {
   /** 最初に位置が分かった所からの高さの変化（上が正）。 */
   heightChange: number | null;
   heightRange: number;
+  /** 歩いた道のり（水平。手の揺れや位置の細かいぶれは入らない）。 */
   pathLength: number;
+  /** 揺れ込みの道のり（毎フレームの動きをそのまま足したもの）。 */
+  rawPathLength: number;
   maxSpeed: number;
   jumps: number;
   /** 始点から今までの区間（始点が無ければ null）。 */
@@ -110,7 +115,9 @@ export interface ArCheckLog {
     lostCount: number;
     lostSeconds: number;
     resets: number;
+    /** 歩いた道のり（水平、10cm ごと）。rawPathLength が無い記録（2026-12-01 より前）では揺れ込みの道のり。 */
     pathLength: number;
+    rawPathLength: number;
     heightRange: number;
     maxSpeed: number;
     jumps: number;
@@ -364,6 +371,7 @@ async function setUp(session: XRSession, renderer: THREE.WebGLRenderer, opts: St
     heightChange: origin && current ? current[1] - origin[1] : null,
     heightRange: path.heightRange,
     pathLength: path.length,
+    rawPathLength: path.rawLength,
     maxSpeed: path.maxSpeed,
     jumps: path.jumps,
     fromStart: start && current ? segment(start, current, 0) : null,
@@ -390,6 +398,14 @@ async function setUp(session: XRSession, renderer: THREE.WebGLRenderer, opts: St
     lastState = t;
     opts.onState(state());
   };
+
+  /** 始点を置く（auto は、最初に位置が分かった所に自動で置いたもの）。 */
+  function markStart(p: V3, auto: boolean) {
+    start = p;
+    startPole.position.set(p[0], p[1] - 0.8, p[2]);
+    startPole.visible = true;
+    event('start', { p: p.map((v) => round(v)), ...(auto ? { auto } : {}) });
+  }
 
   function addTrail(p: V3) {
     if (lastTrail && Math.hypot(p[0] - lastTrail[0], p[1] - lastTrail[1], p[2] - lastTrail[2]) < trailStepMeters) return;
@@ -558,6 +574,7 @@ async function setUp(session: XRSession, renderer: THREE.WebGLRenderer, opts: St
         lostSeconds: round(lostMs / 1000, 1),
         resets,
         pathLength: round(path.length, 3),
+        rawPathLength: round(path.rawLength, 3),
         heightRange: round(path.heightRange, 3),
         maxSpeed: round(path.maxSpeed, 2),
         jumps: path.jumps,
@@ -616,7 +633,11 @@ async function setUp(session: XRSession, renderer: THREE.WebGLRenderer, opts: St
         fwd.set(0, 0, -1).applyQuaternion(q);
         current = [p.x, p.y, p.z];
         quat = [o.x, o.y, o.z, o.w];
-        if (tracking && !origin) origin = current;
+        if (tracking && !origin) {
+          origin = current;
+          // 始点は最初に位置が分かった所にしておく（押さなくても「始点から」の距離が出る）。
+          if (!start) markStart(current, true);
+        }
         path.add(t, current, tracking);
         if (tracking) addTrail(current);
         placer?.update(frame, refSpace, tracking ? { pos, quat: q, fwd } : null, t);
@@ -673,10 +694,7 @@ async function setUp(session: XRSession, renderer: THREE.WebGLRenderer, opts: St
   return {
     setStart() {
       if (!current || !tracking) return;
-      start = current;
-      startPole.position.set(current[0], current[1] - 0.8, current[2]);
-      startPole.visible = true;
-      event('start', { p: current.map((v) => round(v)) });
+      markStart(current, false);
       emit(true);
     },
     measure(actual: number) {
