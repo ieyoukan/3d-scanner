@@ -210,6 +210,15 @@ export async function startArCheck(opts: StartOptions): Promise<ArCheckControlle
   }
 }
 
+/** セッションの値を読む。読むと例外になる値（その機能が有効でない等）は null にする。 */
+export function readSessionValue(read: () => string | null | undefined): string | null {
+  try {
+    return read() ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** AR を始めた後の準備で失敗した。 */
 export class ArCheckSetupError extends Error {
   constructor(readonly detail: string) {
@@ -232,13 +241,16 @@ async function setUp(session: XRSession, renderer: THREE.WebGLRenderer, opts: St
     domOverlayState?: { type?: string } | null;
   };
   const features = [...(xs.enabledFeatures ?? [])];
-  const depthUsage = xs.depthUsage ?? null;
-  const depthDataFormat = xs.depthDataFormat ?? null;
-  const domOverlay = xs.domOverlayState?.type ?? null;
-  const depthOn = s.depth && features.includes('depth-sensing') && depthUsage === 'cpu-optimized';
+  // depthUsage・depthDataFormat は、深度が有効でないセッションで読むと例外になる（Chrome。実機で「AR だけ」が
+  // 始められなかった原因）。深度が有効なときだけ読み、それでも読めなければ null にする。
+  const hasDepth = features.includes('depth-sensing');
+  const depthUsage = hasDepth ? readSessionValue(() => xs.depthUsage) : null;
+  const depthDataFormat = hasDepth ? readSessionValue(() => xs.depthDataFormat) : null;
+  const domOverlay = readSessionValue(() => xs.domOverlayState?.type);
+  const depthOn = s.depth && hasDepth && depthUsage === 'cpu-optimized';
   let depthNote: string | null = !s.depth
     ? null
-    : !features.includes('depth-sensing')
+    : !hasDepth
       ? '深度に対応していません'
       : depthUsage !== 'cpu-optimized'
         ? `深度は ${depthUsage ?? '不明'} のみ（読めません）`
