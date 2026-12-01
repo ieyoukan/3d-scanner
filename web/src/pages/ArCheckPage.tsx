@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { saveArLog } from '../api/client';
-import { startArCheck, type ArCheckController, type ArCheckLog, type ArCheckState } from '../archeck/arCheck';
+import { ArCheckSetupError, startArCheck, type ArCheckController, type ArCheckLog, type ArCheckState } from '../archeck/arCheck';
 import { ArCheckHud } from '../archeck/ArCheckHud';
 import { describeSegment } from '../archeck/measure';
 import {
@@ -96,13 +96,26 @@ export function ArCheckPage() {
         ctl.current = c;
       })
       .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : 'AR を始められませんでした。';
         setActive(false);
-        setNotice(err instanceof Error ? err.message : 'AR を始められませんでした。');
+        setNotice(message);
+        // 始められなかったことも記録に送る（端末ごとの失敗の理由を、後でサーバーで読めるように）。
+        void saveArLog({
+          version: 1,
+          kind: 'ar-check-failed',
+          startedAt: new Date().toISOString(),
+          userAgent: navigator.userAgent,
+          settings,
+          afterStart: err instanceof ArCheckSetupError,
+          message,
+        }).catch(() => {});
       });
   };
 
   return (
-    <div className="mx-auto flex min-h-dvh max-w-2xl flex-col">
+    // 画面（文書）そのものは動かさず、中身だけを動かす（撮影・ビューアの画面と同じ）。AR の上の画面（DOM overlay）は
+    // 全画面に広げて出すが、文書が下まで動かされていると出ない端末があるかもしれないので、念のため揃える。
+    <div className="mx-auto flex h-dvh max-w-2xl flex-col">
       <header className="pad-safe-t flex items-center justify-between gap-3 px-4 pb-2">
         <Link to="/" className="-ml-2 flex min-h-11 items-center gap-1 px-2 text-sm">
           <BackIcon />
@@ -112,7 +125,7 @@ export function ArCheckPage() {
         <span className="w-[5.5rem]" aria-hidden="true" />
       </header>
 
-      <main className="flex-1 space-y-6 px-4 pb-10 text-sm">
+      <main className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 pb-10 text-sm">
         <section className="space-y-2">
           <p className="text-mute">
             AR が測る自分の位置が、実際に動いた距離と合っているかを確かめます。設定を変えて同じ歩き方をし、結果を比べます。

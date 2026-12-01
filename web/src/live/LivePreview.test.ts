@@ -5,7 +5,7 @@ import { LivePreview } from './LivePreview';
 import type { LiveView } from './liveSession';
 
 const view = (extra: Partial<LiveView> = {}): LiveView => ({ started: true, status: null, cloud: null, pending: 0, error: null, ...extra });
-const status = { images: 12, registered: 10, points: 4821, version: 3, working: false, seconds: 3.2 };
+const status = { images: 12, registered: 10, points: 4821, version: 3, processed: 12, working: false, seconds: 3.2 };
 const render = (v: LiveView) => renderToStaticMarkup(createElement(LivePreview, { view: v }));
 
 describe('LivePreview', () => {

@@ -173,3 +173,15 @@ func TestLivemapWithRealPycolmap(t *testing.T) {
 		t.Fatalf("points.bin = %d バイト, %v", len(b), err)
 	}
 }
+
+func TestLiveImageSize(t *testing.T) {
+	for _, c := range []struct{ configured, want int }{
+		{0, maxImageSize},
+		{1600, maxImageSize},
+		{800, 800},
+	} {
+		if got := liveImageSize(c.configured); got != c.want {
+			t.Errorf("liveImageSize(%d) = %d, want %d", c.configured, got, c.want)
+		}
+	}
+}

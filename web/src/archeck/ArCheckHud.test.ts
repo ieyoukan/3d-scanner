@@ -34,6 +34,7 @@ const state = (extra: Partial<ArCheckState> = {}): ArCheckState => ({
   features: ['local', 'dom-overlay'],
   cloudPoints: null,
   cloudFull: false,
+  loopError: null,
   ...extra,
 });
 
@@ -97,5 +98,10 @@ describe('ArCheckHud', () => {
 
   it('始まる前は「準備中」', () => {
     expect(render(null)).toContain('準備中');
+  });
+
+  it('毎フレームの処理で失敗したら、その理由を出す', () => {
+    expect(render(state())).not.toContain('エラー');
+    expect(render(state({ loopError: 'TypeError: x is undefined' }))).toContain('TypeError: x is undefined');
   });
 });

@@ -15,6 +15,8 @@ function cloudBuffer(version: number): ArrayBuffer {
 
 function fakeApi(opts: { createError?: unknown; addError?: unknown } = {}) {
   const sent: number[] = [];
+  /** サーバーが地図に足した枚数（null なら届いた枚数と同じ＝すぐ追いつく）。 */
+  let processed: number | null = null;
   const removed: string[] = [];
   let version = 0;
   let pointsReads = 0;
@@ -33,7 +35,8 @@ function fakeApi(opts: { createError?: unknown; addError?: unknown } = {}) {
       return sent.reduce((a, b) => a + b, 0);
     },
     async status() {
-      return { images: sent.reduce((a, b) => a + b, 0), registered: 0, points: 0, version, working: false, seconds: 0 };
+      const images = sent.reduce((a, b) => a + b, 0);
+      return { images, registered: 0, points: 0, version, processed: processed ?? images, working: false, seconds: 0 };
     },
     async points() {
       pointsReads += 1;
@@ -48,6 +51,7 @@ function fakeApi(opts: { createError?: unknown; addError?: unknown } = {}) {
     sent,
     removed,
     reads: () => pointsReads,
+    setProcessed: (n: number | null) => (processed = n),
     hold: () => (holdAdd = true),
     release: () => {
       holdAdd = false;
@@ -60,7 +64,7 @@ describe('LiveSession', () => {
   it('送っている間に溜まった写真は、次にまとめて送る。版が上がったときだけ点群を読む', async () => {
     const f = fakeApi();
     let view: LiveView | null = null;
-    const s = new LiveSession(f.api, (v) => (view = v), { batch: 4, pollMs: 10 });
+    const s = new LiveSession(f.api, (v) => (view = v), { batch: 4, pollMs: 10, minGapMs: 0 });
     f.hold();
     s.push(blob('1'));
     await tick();
@@ -96,12 +100,44 @@ describe('LiveSession', () => {
   it('上限の枚数に達したら送るのをやめる', async () => {
     const f = fakeApi({ addError: new ApiError(409, 'live_full', 'x') });
     let view: LiveView | null = null;
-    const s = new LiveSession(f.api, (v) => (view = v), { batch: 4, pollMs: 1000 });
+    const s = new LiveSession(f.api, (v) => (view = v), { batch: 4, pollMs: 1000, minGapMs: 0 });
     s.push(blob('1'));
     s.push(blob('2'));
     await tick();
     expect(view!.error).toContain('上限');
     expect(view!.pending).toBe(0);
+    s.dispose();
+  });
+
+  it('前の写真から minGapMs たっていない写真は送らない', async () => {
+    const f = fakeApi();
+    const s = new LiveSession(f.api, () => {}, { batch: 4, pollMs: 1000, minGapMs: 700 });
+    s.push(blob('1'), 0);
+    s.push(blob('2'), 300); // 間が短い
+    s.push(blob('3'), 700);
+    s.push(blob('4'), 1000); // 間が短い
+    s.push(blob('5'), 1500);
+    await tick();
+    await tick();
+    expect(f.sent.reduce((a, b) => a + b, 0)).toBe(3);
+    s.dispose();
+  });
+
+  it('サーバーが追いついていない間は新しい写真を送らず、追いついたらまた送る', async () => {
+    const f = fakeApi();
+    let view: LiveView | null = null;
+    const s = new LiveSession(f.api, (v) => (view = v), { batch: 4, pollMs: 10, minGapMs: 0, maxBacklog: 4 });
+    f.setProcessed(0); // サーバーはまだ 1 枚も足していない
+    for (let i = 1; i <= 10; i++) s.push(blob(String(i)));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(f.sent.reduce((a, b) => a + b, 0)).toBe(4); // 送った 4 枚が足されるまで、残りは送らない
+    expect(view!.status?.processed).toBe(0);
+    f.setProcessed(null); // 追いついた
+    await new Promise((r) => setTimeout(r, 40));
+    s.push(blob('11'));
+    await tick();
+    await tick();
+    expect(f.sent.reduce((a, b) => a + b, 0)).toBe(5);
     s.dispose();
   });
 });

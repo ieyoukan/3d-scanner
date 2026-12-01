@@ -5,8 +5,10 @@
 // 処理が追いつかなくても、待ち行列が伸びない）。結果は作業場所の status.json に書き、点群は livemap.py が
 // points.bin に書く。API はそれをそのまま画面に返す。
 //
-// 手元（Mac）で、本番のスキャンの写真を 4 枚ずつ届けると、1 回 1〜12 秒で地図が育った（40 枚中 27 枚が登録、
-// 約 9500 点。白い壁の写真は元のスキャンと同じく入らなかった）。時間の大半は SfM のバンドル調整。
+// 手元（Mac）で、本番のスキャンの写真（720×1600）を 4 枚ずつ届けると、1 回 1〜2 秒で地図が育つ（40 枚中 27 枚が
+// 登録。白い壁の写真は元のスキャンと同じく入らない）。速くするために、写真は長辺 maxImageSize に縮めて特徴を取り、
+// SfM は前の回までの写真の位置を動かさない（livemap.py）。この 2 つが無いと 1 回最長 12 秒かかり、動画で撮ると
+// （1 秒に 3 枚届く）遅れがたまっていった。
 //
 // 何も届かなくなって idleAfter たった作業場所は消す（撮るのをやめた・画面を閉じた）。
 // 知らせ（Notify）は届かないこともある（API からの送りっぱなし・ワーカーの再起動）ので、sweepEvery ごとに
@@ -39,6 +41,9 @@ const (
 	maxPoints = 30000
 	// sweepEvery は、まだ足していない写真のある作業場所を拾い直す間隔。
 	sweepEvery = 15 * time.Second
+	// maxImageSize は特徴を取るときの写真の長辺（ふだんの SfM の 1600 より小さい）。プレビューなので点が減っても
+	// 速さを取る（手元で 40 枚の合計 20.9 秒 → 12.3 秒、点は約半分、地図に入る写真の枚数は同じ）。
+	maxImageSize = 1024
 )
 
 // Status は作業場所の status.json。API がそのまま画面に返す。
@@ -73,18 +78,19 @@ func ReadStatus(l *workspace.Live) Status {
 
 // Manager は撮りながら作るの係。
 type Manager struct {
-	root         *workspace.Root
-	proc         *pyproc.Process
-	log          *slog.Logger
-	maxImageSize int
+	root      *workspace.Root
+	proc      *pyproc.Process
+	log       *slog.Logger
+	imageSize int
 
 	mu    sync.Mutex
 	dirty map[string]bool
 	wake  chan struct{}
 }
 
-// New は Manager を作る。python は pycolmap の入った Python、threads は COLMAP のスレッド数（0 は自動）。
-func New(root *workspace.Root, python string, threads, maxImageSize int, log *slog.Logger) *Manager {
+// New は Manager を作る。python は pycolmap の入った Python、threads は COLMAP のスレッド数（0 は自動）、
+// imageSize はふだんの SfM の写真の長辺（これと maxImageSize の小さい方を使う。0 は maxImageSize）。
+func New(root *workspace.Root, python string, threads, imageSize int, log *slog.Logger) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -93,13 +99,21 @@ func New(root *workspace.Root, python string, threads, maxImageSize int, log *sl
 		env = append(env, "LIVEMAP_THREADS="+strconv.Itoa(threads))
 	}
 	return &Manager{
-		root:         root,
-		proc:         pyproc.New("撮りながら作る", python, livemapScript, env, log),
-		log:          log,
-		maxImageSize: maxImageSize,
-		dirty:        map[string]bool{},
-		wake:         make(chan struct{}, 1),
+		root:      root,
+		proc:      pyproc.New("撮りながら作る", python, livemapScript, env, log),
+		log:       log,
+		imageSize: liveImageSize(imageSize),
+		dirty:     map[string]bool{},
+		wake:      make(chan struct{}, 1),
 	}
+}
+
+// liveImageSize は特徴を取るときの写真の長辺。
+func liveImageSize(configured int) int {
+	if configured > 0 && configured < maxImageSize {
+		return configured
+	}
+	return maxImageSize
 }
 
 // NotifyLive は Notify と同じ（httpapi.LiveNotifier を満たす）。
@@ -177,7 +191,7 @@ func (m *Manager) update(ctx context.Context, id string) {
 	var res livemapResponse
 	processed := l.NumImages()
 	err = m.proc.Call(runCtx, map[string]any{
-		"cmd": "update", "dir": l.Dir(), "maxImageSize": m.maxImageSize, "maxPoints": maxPoints,
+		"cmd": "update", "dir": l.Dir(), "maxImageSize": m.imageSize, "maxPoints": maxPoints,
 	}, &res)
 	if !l.Exists() {
 		return // 処理している間に消された
