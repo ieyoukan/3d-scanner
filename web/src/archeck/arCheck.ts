@@ -68,6 +68,8 @@ export interface ArCheckState {
   /** 積んだ点の数（深度で点を積まないなら null）と、上限に達したか。 */
   cloudPoints: number | null;
   cloudFull: boolean;
+  /** 毎フレームの処理で起きた最初の失敗（無ければ null）。 */
+  loopError: string | null;
 }
 
 export interface ArCheckSample {
@@ -83,7 +85,7 @@ export interface ArCheckSample {
 
 export interface ArCheckEvent {
   t: number;
-  kind: 'lost' | 'found' | 'reset' | 'start' | 'measure' | 'marker' | 'anchor' | 'cloud-clear' | 'end';
+  kind: 'lost' | 'found' | 'reset' | 'start' | 'measure' | 'marker' | 'anchor' | 'cloud-clear' | 'error' | 'end';
   [key: string]: unknown;
 }
 
@@ -97,6 +99,8 @@ export interface ArCheckLog {
   features: string[];
   depthUsage: string | null;
   depthDataFormat: string | null;
+  /** DOM overlay（AR の上の画面）の状態。'screen' なら出ている。 */
+  domOverlay: string | null;
   cameraImage: string | null;
   intrinsics: { fx: number; fy: number; cx: number; cy: number } | null;
   summary: {
@@ -113,6 +117,8 @@ export interface ArCheckLog {
     readbackMs: number | null;
     photoMs: number | null;
     cloudPoints: number | null;
+    /** 毎フレームの処理で失敗した回数。 */
+    loopErrors: number;
   };
   segments: Segment[];
   events: ArCheckEvent[];
@@ -147,13 +153,19 @@ const cloudFar = 4;
 
 const round = (v: number, digits = 4) => Math.round(v * 10 ** digits) / 10 ** digits;
 
-/** AR の検証を始める。利用者の操作（タップ）の中で、ほかの await より先に呼ぶこと。 */
-export async function startArCheck(opts: {
+interface StartOptions {
   overlay: HTMLElement;
   settings: ArCheckSettings;
   onState: (s: ArCheckState) => void;
   onEnded: (log: ArCheckLog) => void;
-}): Promise<ArCheckController> {
+}
+
+/**
+ * AR の検証を始める。利用者の操作（タップ）の中で、ほかの await より先に呼ぶこと。
+ * AR を始めた後の準備で失敗したら、AR を閉じてから理由つきで失敗する（閉じないと、カメラの映像だけで
+ * 表示も操作も無い AR が残る）。
+ */
+export async function startArCheck(opts: StartOptions): Promise<ArCheckController> {
   const s = opts.settings;
   const xr = navigator.xr;
   if (!xr) throw new Error('この端末では AR を使えません。');
@@ -188,14 +200,41 @@ export async function startArCheck(opts: {
         : 'AR を始められませんでした。',
     );
   }
+  try {
+    return await setUp(session, renderer, opts);
+  } catch (err) {
+    renderer.setAnimationLoop(null);
+    void session.end().catch(() => {});
+    renderer.dispose();
+    throw new ArCheckSetupError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** AR を始めた後の準備で失敗した。 */
+export class ArCheckSetupError extends Error {
+  constructor(readonly detail: string) {
+    super(`AR の準備で失敗しました（${detail}）。`);
+  }
+}
+
+async function setUp(session: XRSession, renderer: THREE.WebGLRenderer, opts: StartOptions): Promise<ArCheckController> {
+  const s = opts.settings;
   await renderer.xr.setSession(session);
-  const refSpace = renderer.xr.getReferenceSpace()!;
+  const space = renderer.xr.getReferenceSpace();
+  if (!space) throw new Error('座標の基準を作れませんでした');
+  const refSpace: XRReferenceSpace = space;
   const placer = s.hitTest ? await createPlacer(session) : null;
   const grab = s.cameraAccess ? makeGrabber(renderer) : null;
-  const xs = session as XRSession & { enabledFeatures?: readonly string[]; depthUsage?: string; depthDataFormat?: string };
+  const xs = session as XRSession & {
+    enabledFeatures?: readonly string[];
+    depthUsage?: string;
+    depthDataFormat?: string;
+    domOverlayState?: { type?: string } | null;
+  };
   const features = [...(xs.enabledFeatures ?? [])];
   const depthUsage = xs.depthUsage ?? null;
   const depthDataFormat = xs.depthDataFormat ?? null;
+  const domOverlay = xs.domOverlayState?.type ?? null;
   const depthOn = s.depth && features.includes('depth-sensing') && depthUsage === 'cpu-optimized';
   let depthNote: string | null = !s.depth
     ? null
@@ -286,6 +325,8 @@ export async function startArCheck(opts: {
   let lastSample = -Infinity;
   let lastState = 0;
   let ended = false;
+  let loopError: string | null = null;
+  let loopErrors = 0;
   const pos = new THREE.Vector3();
   const q = new THREE.Quaternion();
   const fwd = new THREE.Vector3();
@@ -328,6 +369,7 @@ export async function startArCheck(opts: {
     features,
     cloudPoints: cloudOn ? cloud.count : null,
     cloudFull: cloud.full,
+    loopError,
   });
 
   const emit = (force = false) => {
@@ -493,6 +535,7 @@ export async function startArCheck(opts: {
       features,
       depthUsage,
       depthDataFormat,
+      domOverlay,
       cameraImage,
       intrinsics,
       summary: {
@@ -509,6 +552,7 @@ export async function startArCheck(opts: {
         readbackMs: readMs.value === null ? null : round(readMs.value, 1),
         photoMs: photoAvg.value === null ? null : round(photoAvg.value, 1),
         cloudPoints: cloudOn ? cloud.count : null,
+        loopErrors,
       },
       segments: segments.map((g) => ({
         actual: g.actual,
@@ -536,70 +580,80 @@ export async function startArCheck(opts: {
 
   renderer.setAnimationLoop((t: number, frame?: XRFrame) => {
     if (!frame) return;
-    if (t0 < 0) t0 = t;
-    now = t;
-    frameCount += 1;
-    frames.push(t);
-    const pose = frame.getViewerPose(refSpace);
-    const trackingNow = !!pose && !pose.emulatedPosition;
-    if (trackingNow !== tracking) {
-      tracking = trackingNow;
-      if (!tracking) lostCount += 1;
-      event(tracking ? 'found' : 'lost');
-    }
-    if (!tracking && lastT >= 0) lostMs += t - lastT;
-    lastT = t;
+    try {
+      if (t0 < 0) t0 = t;
+      now = t;
+      frameCount += 1;
+      frames.push(t);
+      const pose = frame.getViewerPose(refSpace);
+      const trackingNow = !!pose && !pose.emulatedPosition;
+      if (trackingNow !== tracking) {
+        tracking = trackingNow;
+        if (!tracking) lostCount += 1;
+        event(tracking ? 'found' : 'lost');
+      }
+      if (!tracking && lastT >= 0) lostMs += t - lastT;
+      lastT = t;
 
-    if (pose) {
-      const view = pose.views[0]!;
-      const p = view.transform.position;
-      const o = view.transform.orientation;
-      pos.set(p.x, p.y, p.z);
-      q.set(o.x, o.y, o.z, o.w);
-      fwd.set(0, 0, -1).applyQuaternion(q);
-      current = [p.x, p.y, p.z];
-      quat = [o.x, o.y, o.z, o.w];
-      if (tracking && !origin) origin = current;
-      path.add(t, current, tracking);
-      if (tracking) addTrail(current);
-      placer?.update(frame, refSpace, tracking ? { pos, quat: q, fwd } : null, t);
-      hitDistance = placer?.hitDistance ?? null;
-      const depth = depthOf(frame, view);
-      depthDistance = centerDepth(depth);
-      if (cloudOn && depth && tracking && t - lastCloud >= cloudIntervalMs) {
-        lastCloud = t;
-        addCloud(depth, view);
-      }
-      load(view, t);
-      if (markerRequested) {
-        markerRequested = false;
-        if (tracking) placeMarkerNow(frame);
-      }
-      if (anchor) {
-        const ap = frame.getPose(anchor.anchorSpace, refSpace);
-        if (ap) {
-          const a = ap.transform.position;
-          anchorBox.position.set(a.x, a.y, a.z);
-          anchorDrift = anchorBox.position.distanceTo(marker.position);
+      if (pose) {
+        const view = pose.views[0]!;
+        const p = view.transform.position;
+        const o = view.transform.orientation;
+        pos.set(p.x, p.y, p.z);
+        q.set(o.x, o.y, o.z, o.w);
+        fwd.set(0, 0, -1).applyQuaternion(q);
+        current = [p.x, p.y, p.z];
+        quat = [o.x, o.y, o.z, o.w];
+        if (tracking && !origin) origin = current;
+        path.add(t, current, tracking);
+        if (tracking) addTrail(current);
+        placer?.update(frame, refSpace, tracking ? { pos, quat: q, fwd } : null, t);
+        hitDistance = placer?.hitDistance ?? null;
+        const depth = depthOf(frame, view);
+        depthDistance = centerDepth(depth);
+        if (cloudOn && depth && tracking && t - lastCloud >= cloudIntervalMs) {
+          lastCloud = t;
+          addCloud(depth, view);
         }
+        load(view, t);
+        if (markerRequested) {
+          markerRequested = false;
+          if (tracking) placeMarkerNow(frame);
+        }
+        if (anchor) {
+          const ap = frame.getPose(anchor.anchorSpace, refSpace);
+          if (ap) {
+            const a = ap.transform.position;
+            anchorBox.position.set(a.x, a.y, a.z);
+            anchorDrift = anchorBox.position.distanceTo(marker.position);
+          }
+        }
+        if (t - lastSample >= sampleIntervalMs) {
+          lastSample = t;
+          samples.push({
+            t: at(),
+            p: current.map((v) => round(v)),
+            q: quat.map((v) => round(v)),
+            lost: !tracking,
+            hit: hitDistance === null ? null : round(hitDistance, 3),
+            depth: depthDistance === null ? null : round(depthDistance, 3),
+          });
+        }
+      } else {
+        placer?.update(frame, refSpace, null, t);
+        hitDistance = null;
       }
-      if (t - lastSample >= sampleIntervalMs) {
-        lastSample = t;
-        samples.push({
-          t: at(),
-          p: current.map((v) => round(v)),
-          q: quat.map((v) => round(v)),
-          lost: !tracking,
-          hit: hitDistance === null ? null : round(hitDistance, 3),
-          depth: depthDistance === null ? null : round(depthDistance, 3),
-        });
+      renderer.render(scene, camera);
+      emit();
+    } catch (err) {
+      // 毎フレームの処理で失敗しても AR は続け、最初の 1 件を画面と記録に出す（黙って何も起きなくならないように）。
+      loopErrors += 1;
+      if (!loopError) {
+        loopError = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+        event('error', { message: loopError });
       }
-    } else {
-      placer?.update(frame, refSpace, null, t);
-      hitDistance = null;
+      emit();
     }
-    renderer.render(scene, camera);
-    emit();
   });
 
   emit(true);

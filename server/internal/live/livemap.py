@@ -5,7 +5,8 @@
   (1) 特徴抽出   まだ DB に無い写真だけ（pycolmap.extract_features）。1 回のライブは同じ端末なので、カメラは 1 つ
   (2) 照合       新しい写真と、撮った順で直前の NEIGHBORS 枚、それより前を LOOP_STEP 枚おきに LOOP_MAX 枚まで
                  （撮影は順に進むので、近い順だけでほぼ足りる。少し前の写真とも組むのは、一周して戻ったときのため）
-  (3) SfM        前回の地図があればそこから続ける（incremental_mapping の input_path）。いちばん大きい地図を残す
+  (3) SfM        前回の地図があればそこから続ける（incremental_mapping の input_path）。前回までの写真の位置は
+                 動かさず、新しい写真の分だけ解く（撮影に追いつくため。update の options を参照）
   (4) 書き出し   点（最大 maxPoints 点）とカメラの位置を points.bin に書く。画面はこれを読んで描く
 
 作業場所（dir）:
@@ -163,6 +164,17 @@ def update(req):
     options.num_threads = int(os.environ.get("LIVEMAP_THREADS", "-1"))
     # 最初の 2 枚を探す手間を減らす（少ない枚数のうちから形を出したい）。
     options.min_model_size = 3
+    # 撮影に追いつくための軽い設定（プレビューなので、ふだんの SfM ほど詰めない）。
+    #   fix_existing_frames  前の回までに地図に入った写真の位置は動かさない。バンドル調整が新しい写真の分だけになる
+    #   max_refinements 1    バンドル調整の後の「外れを除いてもう一度」を 1 回まで
+    #   multiple_models off  つながらない写真で別の地図を作り始めない（作っても使わない）
+    # 手元（Mac）で 40 枚を 4 枚ずつ足すと、SfM の 1 回の最長が 11.7 秒 → 0.7 秒、合計 38.9 秒 → 20.9 秒。
+    # 地図に入った写真は 27 枚で変わらない。
+    options.fix_existing_frames = True
+    options.ba_global_max_refinements = 1
+    options.ba_local_max_refinements = 1
+    options.ba_global_max_num_iterations = 25
+    options.multiple_models = False
     work = os.path.join(dir_, "mapping")
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)

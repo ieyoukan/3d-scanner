@@ -63,6 +63,7 @@ export function ArCheckHud({ state, actual, onActual, onClose, onStart, onMeasur
         ...(s.cloudPoints != null
           ? ([['点', `${s.cloudPoints.toLocaleString('en-US')} 点（${s.cloudFull ? '上限' : '2cm 格子'}）`]] as [string, string][])
           : []),
+        ...(s.loopError ? ([['エラー', s.loopError]] as [string, string][]) : []),
         ...(s.markerPlaced
           ? ([['目印のずれ', s.anchorNote ?? (s.anchorDrift == null ? '—' : `${(s.anchorDrift * 100).toFixed(1)} cm（アンカーとの差）`)]] as [
               string,

@@ -167,6 +167,8 @@ export interface LiveStatus {
   points: number;
   /** 点群の版（育つたびに 1 増える）。 */
   version: number;
+  /** 直近の更新で扱った写真の枚数（images より少なければ、まだ足していない写真がある）。 */
+  processed: number;
   /** 地図を育てている最中。 */
   working: boolean;
   /** 直近の 1 回にかかった秒数。 */
