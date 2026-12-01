@@ -268,7 +268,8 @@ function RunCard({ run, onRetry }: { run: Run; onRetry: () => void }) {
     ['時間', `${s.durationSeconds} 秒・平均 ${s.averageFps} fps・詰まり ${s.longGaps} 回`],
     ['見失い', `${s.lostCount} 回・${s.lostSeconds} 秒・リセット ${s.resets} 回`],
     ['高さの幅', `${s.heightRange.toFixed(2)} m`],
-    ['道のり', `${s.pathLength.toFixed(2)} m・最高 ${s.maxSpeed} m/s・飛び ${s.jumps} 回`],
+    ['道のり', `${s.pathLength.toFixed(2)} m（揺れ込み ${s.rawPathLength.toFixed(2)} m）`],
+    ['速さ', `最高 ${s.maxSpeed} m/s・飛び ${s.jumps} 回`],
   ];
   if (s.readbackMs != null || s.photoMs != null) {
     facts.push(['読み出し', `同期 ${s.readbackMs ?? '—'} ms・写真 ${s.photoMs ?? '—'} ms`]);

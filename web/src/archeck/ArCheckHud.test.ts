@@ -17,6 +17,7 @@ const state = (extra: Partial<ArCheckState> = {}): ArCheckState => ({
   heightChange: 0.12,
   heightRange: 0.3,
   pathLength: 3.4,
+  rawPathLength: 5.1,
   maxSpeed: 1.2,
   jumps: 0,
   fromStart: null,

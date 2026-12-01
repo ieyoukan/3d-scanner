@@ -1,26 +1,35 @@
 // AR の検証で使う計算（three.js に依らない）。AR（WebXR）が測ったカメラの位置の時系列から、
 // 「実際の動きとしてありえるか」を見る量を作る。
 //
-//   道のり      位置を見失っている間（emulatedPosition）は数えない。1 フレームで jitterMeters 以下は手の揺れとみなす
+//   道のり      前に数えた所から水平に pathStepMeters 以上離れるたびに、その分を足す。手の揺れ・向きを変えたときの
+//               カメラの小さな動き・AR の位置の細かいぶれは入らない。位置を見失っている間（emulatedPosition）は数えない
+//   揺れ込み    毎フレームの動き（jitterMeters より大きいもの）をそのまま足した道のり。前はこれを道のりとしていたが、
+//               AR の位置は 1 フレームごとに数 mm ぶれるので、立っているだけでも 30fps × 数 mm で 1 分に数 m 増える
+//               （30cm しか動いていないのに 3m と出た）。道のりとの差が、揺れとぶれの分
 //   高さの幅    部屋の中を歩くだけなら、ふつう 0.5m 程度に収まる（前の記録では 6m 上がっていた）
 //   速さ        0.25 秒ごとの移動の速さ。歩く速さは 1.5m/s 程度まで
 //   飛び        1 フレームで jumpMeters 以上動いた回数（歩いた動きではありえない）
 //   区間        「始点」から「ここまで」の直線・水平・上下の距離。メジャーで測った距離と比べる
 export type V3 = readonly [number, number, number];
 
-/** 1 フレームでこれ以下しか動いていなければ、手の揺れとみなして道のりに数えない（メートル）。 */
+/** 揺れ込みの道のりで、1 フレームでこれ以下の動きは数えない（メートル）。 */
 const jitterMeters = 0.002;
+/** 道のりは、前に数えた所から水平にこれだけ離れるたびに足す（メートル）。手の揺れ（数 cm）より大きく取る。 */
+export const pathStepMeters = 0.1;
 /** 1 フレームでこれ以上動いたら「飛び」と数える（メートル）。60fps で秒速 18m に当たる。 */
 export const jumpMeters = 0.3;
 /** 速さを測る間隔（ミリ秒）。 */
 const speedWindowMs = 250;
 
 const dist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const horizontalDist = (a: V3, b: V3) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 
 /** カメラの位置の時系列から、道のり・高さの幅・速さ・飛びを数える。 */
 export class PathMeter {
-  /** 歩いた道のり（メートル）。 */
-  length = 0;
+  /** 数え終わった道のり（前に数えた所まで）。 */
+  private counted = 0;
+  /** 揺れ込みの道のり（毎フレームの動きをそのまま足したもの、メートル）。 */
+  rawLength = 0;
   /** 1 フレームで jumpMeters 以上動いた回数。 */
   jumps = 0;
   /** 0.25 秒ごとの速さの最大（m/s）。 */
@@ -28,6 +37,8 @@ export class PathMeter {
   private minY = Infinity;
   private maxY = -Infinity;
   private last: V3 | null = null;
+  /** 道のりを前に数えた所。 */
+  private countedAt: V3 | null = null;
   private windowStart: { t: number; p: V3 } | null = null;
 
   /**
@@ -38,16 +49,28 @@ export class PathMeter {
   add(t: number, p: V3, tracking: boolean) {
     if (!tracking) {
       // 見失っている間の位置は推測なので数えない。見つけ直した直後の飛びも数えない。
+      // 見失う前の最後の所までは数え終わったことにする。
+      this.counted = this.length;
       this.last = null;
+      this.countedAt = null;
       this.windowStart = null;
       return;
     }
     if (this.last) {
       const d = dist(this.last, p);
       if (d >= jumpMeters) this.jumps += 1;
-      if (d > jitterMeters) this.length += d;
+      if (d > jitterMeters) this.rawLength += d;
     }
     this.last = p;
+    if (!this.countedAt) {
+      this.countedAt = p;
+    } else {
+      const h = horizontalDist(this.countedAt, p);
+      if (h >= pathStepMeters) {
+        this.counted += h;
+        this.countedAt = p;
+      }
+    }
     this.minY = Math.min(this.minY, p[1]);
     this.maxY = Math.max(this.maxY, p[1]);
     if (!this.windowStart) {
@@ -57,6 +80,14 @@ export class PathMeter {
       this.maxSpeed = Math.max(this.maxSpeed, speed);
       this.windowStart = { t, p };
     }
+  }
+
+  /**
+   * 歩いた道のり（水平、メートル）。数え終わった分に、前に数えた所からいまの所までを足す
+   * （止まったときに最後の 10cm 未満が抜けないように。この分は増え続けないので、ぶれは積もらない）。
+   */
+  get length(): number {
+    return this.counted + (this.countedAt && this.last ? horizontalDist(this.countedAt, this.last) : 0);
   }
 
   /** 高さの幅（いちばん高い所 − いちばん低い所、メートル）。まだ無ければ 0。 */

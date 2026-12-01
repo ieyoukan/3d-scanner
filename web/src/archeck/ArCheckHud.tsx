@@ -1,7 +1,7 @@
 // AR の検証の間、カメラ映像の上に重ねる画面（WebXR の DOM overlay）。
 //
 //   上      閉じる・経過時間・追跡の状態
-//   その下  測った量（フレーム・見失い・高さ・道のり・始点から・中央まで・読み出し・目印のずれ）
+//   その下  測った量（フレーム・見失い・高さ・道のり・速さ・始点から・中央まで・読み出し・目印のずれ）
 //   下      測った区間の結果、メジャーの距離の選択、「始点にする」「ここまでを測る」「目印を置く」
 import { useEffect, useRef } from 'react';
 import type { ArCheckState } from './arCheck';
@@ -44,7 +44,8 @@ export function ArCheckHud({ state, actual, onActual, onClose, onStart, onMeasur
         ['フレーム', `${s.fps} fps・最長 ${Math.round(s.worstGapMs)}ms・詰まり ${s.longGaps} 回`],
         ['見失い', `${s.lostCount} 回・${s.lostSeconds.toFixed(1)} 秒・リセット ${s.resets} 回`],
         ['高さ', s.heightChange == null ? '—' : `${signed(s.heightChange)}（幅 ${s.heightRange.toFixed(2)} m）`],
-        ['道のり', `${s.pathLength.toFixed(2)} m・最高 ${s.maxSpeed.toFixed(1)} m/s・飛び ${s.jumps} 回`],
+        ['道のり', `${s.pathLength.toFixed(2)} m（揺れ込み ${s.rawPathLength.toFixed(2)} m）`],
+        ['速さ', `最高 ${s.maxSpeed.toFixed(1)} m/s・飛び ${s.jumps} 回`],
         ...(s.fromStart
           ? ([['始点から', `水平 ${m(s.fromStart.horizontal)}・上下 ${signed(s.fromStart.vertical)}`]] as [string, string][])
           : []),
