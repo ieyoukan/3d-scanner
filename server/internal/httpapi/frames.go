@@ -43,7 +43,7 @@ func (s *Server) handleListFrames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 採用されたモデルのテキスト版は、既存のスキャンでも保存されている。
+	// テキスト出力には採用されなかったモデルもある。後段と同じ sparse/0 の写真を使う。
 	var registered map[string]bool
 	var depthMap map[string]bool
 	for _, step := range d.Steps {
@@ -64,11 +64,11 @@ func (s *Server) handleListFrames(w http.ResponseWriter, r *http.Request) {
 		if step.Name != scan.StepSfM || step.Status != scan.StepSucceeded {
 			continue
 		}
-		poses, err := reconstruction.ReadImagePoses(filepath.Join(ws.ModelTextDir(), "images.txt"), false)
-		if err == nil && len(poses) > 0 {
-			registered = make(map[string]bool, len(poses))
-			for _, pose := range poses {
-				registered[pose.Name] = true
+		names, err := reconstruction.ReadRegisteredImageNames(ws.ModelDir())
+		if err == nil && len(names) > 0 {
+			registered = make(map[string]bool, len(names))
+			for _, name := range names {
+				registered[name] = true
 			}
 		}
 		break
