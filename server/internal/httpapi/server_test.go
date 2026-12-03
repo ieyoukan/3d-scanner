@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -222,11 +223,18 @@ func TestFrameUsageShowsSelectedSfMModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(ws.ModelTextDir(), 0o750); err != nil {
+	if err := os.MkdirAll(ws.ModelDir(), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	model := "1 1 0 0 0 0 0 1 1 frame_0001.jpg\n\n2 1 0 0 0 0 0 2 1 frame_0003.jpg\n\n"
-	if err := os.WriteFile(filepath.Join(ws.ModelTextDir(), "images.txt"), []byte(model), 0o640); err != nil {
+	// COLMAPのモデル。画像の姿勢の後に名前・観測点数・観測点が続く。
+	model := binary.LittleEndian.AppendUint64(nil, 2)
+	for _, name := range []string{"frame_0001.jpg", "frame_0003.jpg"} {
+		model = append(model, make([]byte, 64)...)
+		model = append(append(model, name...), 0)
+		model = binary.LittleEndian.AppendUint64(model, 1)
+		model = append(model, make([]byte, 24)...)
+	}
+	if err := os.WriteFile(filepath.Join(ws.ModelDir(), "images.bin"), model, 0o640); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.store.UpdateStep(context.Background(), id, scan.Step{Name: scan.StepSfM, Status: scan.StepSucceeded}); err != nil {
