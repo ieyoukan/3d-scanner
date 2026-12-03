@@ -33,51 +33,51 @@ function scan(status: ScanStatus, statuses: Partial<Record<StepName, StepStatus>
 const stageStatuses = (s: Scan) => buildStages(s).map((stage) => stage.status);
 
 describe('buildStages', () => {
-  it('4つの段階（SfM / MVS・メッシュ / 3DGS / 完成）にまとめる', () => {
+  it('疎なメッシュと密なメッシュを別の段階に表示する', () => {
     const stages = buildStages(scan('queued', {}));
-    expect(stages.map((s) => s.title)).toEqual(['SfM', 'MVS・メッシュ', '3DGS', '完成']);
-    expect(stages.map((s) => s.steps.map((st) => st.name))).toEqual([['sfm'], ['mvs', 'mesh'], ['splat', 'sog'], []]);
+    expect(stages.map((s) => s.title)).toEqual(['SfM', '疎なメッシュ', '密な点群（MVS）', '密なメッシュ', '3DGS', '完成']);
+    expect(stages.map((s) => s.steps.map((st) => st.name))).toEqual([['sfm'], ['sparse_mesh'], ['mvs'], ['mesh'], ['splat', 'sog'], []]);
     // 各ステップには、専門用語を補う説明が付く。
     expect(stages[0]?.steps[0]?.explanation).toContain('位置と向き');
   });
 
   it('順番待ちは全て pending', () => {
-    expect(stageStatuses(scan('queued', {}))).toEqual(['pending', 'pending', 'pending', 'pending']);
+    expect(stageStatuses(scan('queued', {}))).toEqual(['pending', 'pending', 'pending', 'pending', 'pending', 'pending']);
   });
 
   it('GPU が無く MVS を省いた場合: メッシュ段階はメッシュの状態に従う', () => {
     const s = scan('running', { sfm: 'succeeded', mvs: 'skipped', mesh: 'running' });
-    expect(stageStatuses(s)).toEqual(['succeeded', 'running', 'pending', 'pending']);
+    expect(stageStatuses(s)).toEqual(['succeeded', 'running', 'skipped', 'skipped', 'pending', 'pending']);
   });
 
   it('全て成功（MVS は省略）', () => {
     const s = scan('succeeded', { sfm: 'succeeded', mvs: 'skipped', mesh: 'succeeded', splat: 'succeeded', sog: 'succeeded' });
-    expect(stageStatuses(s)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
+    expect(stageStatuses(s)).toEqual(['succeeded', 'succeeded', 'skipped', 'skipped', 'succeeded', 'succeeded']);
   });
 
   it('部分成功: メッシュは成功、3DGS は失敗 → 失敗を隠さず、完成は「一部失敗」', () => {
     const s = scan('partial', { sfm: 'succeeded', mvs: 'skipped', mesh: 'succeeded', splat: 'failed', sog: 'skipped' });
-    expect(stageStatuses(s)).toEqual(['succeeded', 'succeeded', 'failed', 'warning']);
+    expect(stageStatuses(s)).toEqual(['succeeded', 'succeeded', 'skipped', 'skipped', 'failed', 'warning']);
   });
 
   it('SOG への変換だけ失敗: 3DGS 段階は「一部失敗」（PLY では見られる）', () => {
     const s = scan('partial', { sfm: 'succeeded', mvs: 'skipped', mesh: 'succeeded', splat: 'succeeded', sog: 'failed' });
-    expect(stageStatuses(s)).toEqual(['succeeded', 'succeeded', 'warning', 'warning']);
+    expect(stageStatuses(s)).toEqual(['succeeded', 'succeeded', 'skipped', 'skipped', 'warning', 'warning']);
   });
 
-  it('MVS が失敗してメッシュに進めなかった場合、メッシュ段階は失敗', () => {
+  it('MVS が失敗すると密なメッシュは実行せずと表示する', () => {
     const s = scan('partial', { sfm: 'succeeded', mvs: 'failed', mesh: 'skipped', splat: 'succeeded', sog: 'succeeded' });
-    expect(stageStatuses(s)).toEqual(['succeeded', 'failed', 'succeeded', 'warning']);
+    expect(stageStatuses(s)).toEqual(['succeeded', 'skipped', 'failed', 'skipped', 'succeeded', 'warning']);
   });
 
   it('SfM 失敗: 後段は実行されず、完成は失敗', () => {
     const s = scan('failed', { sfm: 'failed', mvs: 'skipped', mesh: 'skipped', splat: 'skipped', sog: 'skipped' });
-    expect(stageStatuses(s)).toEqual(['failed', 'skipped', 'skipped', 'failed']);
+    expect(stageStatuses(s)).toEqual(['failed', 'skipped', 'skipped', 'skipped', 'skipped', 'failed']);
   });
 
   it('サーバーがステップを返さなくても壊れない（pending として扱う）', () => {
     const s = scan('queued', {}, { steps: [] });
-    expect(stageStatuses(s)).toEqual(['pending', 'pending', 'pending', 'pending']);
+    expect(stageStatuses(s)).toEqual(['pending', 'pending', 'pending', 'pending', 'pending', 'pending']);
   });
 });
 

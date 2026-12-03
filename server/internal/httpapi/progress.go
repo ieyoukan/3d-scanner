@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"regexp"
@@ -30,23 +31,7 @@ func splatProgress(logPath string, total int) *stepProgress {
 	if total <= 0 {
 		return nil
 	}
-	f, err := os.Open(logPath)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-
-	// ログは数千行になるので、末尾の 4KB だけを読む。最新の行はそこに必ず入っている。
-	const tailBytes = 4096
-	if fi, err := f.Stat(); err == nil && fi.Size() > tailBytes {
-		if _, err := f.Seek(-tailBytes, io.SeekEnd); err != nil {
-			return nil
-		}
-	}
-	tail, err := io.ReadAll(io.LimitReader(f, tailBytes))
-	if err != nil {
-		return nil
-	}
+	tail := readLogTail(logPath, 4096)
 	matches := splatStepPattern.FindAllSubmatch(tail, -1)
 	if len(matches) == 0 {
 		return nil
@@ -57,4 +42,39 @@ func splatProgress(logPath string, total int) *stepProgress {
 	}
 	// ツールの出力が設定値を超えることは無いはずだが、超えたら表示が破綻しないよう丸める。
 	return &stepProgress{Current: min(current, total), Total: total, Unit: "ステップ"}
+}
+
+var openMVSFusion = regexp.MustCompile(`Depth-maps dense fused and filtered: ([0-9]+) depth-maps, [0-9]+ depths, ([0-9]+) points`)
+var openMVSCrop = regexp.MustCompile(`Point-cloud trimmed to ROI: ([0-9]+) points removed`)
+
+// 既存のスキャンでもログに記録された奥行き画像の枚数と、範囲外として削除した点を表示できる。
+func openMVSDetail(logPath string) string {
+	tail := readLogTail(logPath, 8192)
+	fusion := openMVSFusion.FindSubmatch(tail)
+	if fusion == nil {
+		return ""
+	}
+	detail := fmt.Sprintf("奥行き画像%s枚を統合しました。", fusion[1])
+	if crop := openMVSCrop.FindSubmatch(tail); crop != nil {
+		detail += fmt.Sprintf("復元範囲の外にあった%s点（統合時点の%s点中）を除外しました。", crop[1], fusion[2])
+	}
+	return detail
+}
+
+func readLogTail(path string, size int64) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.Size() > size {
+		if _, err := f.Seek(-size, io.SeekEnd); err != nil {
+			return nil
+		}
+	}
+	tail, err := io.ReadAll(io.LimitReader(f, size))
+	if err != nil {
+		return nil
+	}
+	return tail
 }

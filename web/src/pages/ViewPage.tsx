@@ -62,10 +62,13 @@ export function ViewPage({ config }: { config: ServerConfig }) {
 function Viewer({ scan, splatEnabled }: { scan: Scan; splatEnabled: boolean }) {
   const tabs = useMemo(() => buildTabs(scan), [scan]);
   const downloads = useMemo(() => buildDownloads(scan), [scan]);
+  const location = useLocation();
   // 利用者が選んだタブ。null の間は「使えるものの先頭」を表示する。
   const [chosen, setChosen] = useState<TabKey | null>(null);
-  const activeKey = chosen ?? defaultTab(tabs);
+  const requested = new URLSearchParams(location.search).get('tab');
+  const activeKey = chosen ?? tabs.find((tab) => tab.key === requested && tab.url)?.key ?? defaultTab(tabs);
   const active = tabs.find((t) => t.key === activeKey) ?? null;
+  const meshActive = active?.key === 'mesh' || active?.key === 'sparse-mesh';
 
   const [state, setState] = useState<ViewerState>({ kind: 'loading' });
   const [showDownloads, setShowDownloads] = useState(false);
@@ -96,7 +99,7 @@ function Viewer({ scan, splatEnabled }: { scan: Scan; splatEnabled: boolean }) {
   const ar = useArView();
   // AR で見る（撮った場所で、メッシュを実物に重ねる）。メッシュがあり、位置合わせ用の地図が残っているスキャンだけ。
   const arTarget =
-    active?.key === 'mesh' && active.url && info && scan.resumable
+    meshActive && active.url && info && scan.resumable
       ? {
           url: active.url,
           info,
@@ -109,7 +112,7 @@ function Viewer({ scan, splatEnabled }: { scan: Scan; splatEnabled: boolean }) {
   const missing = tabs.filter((t) => t.url === null);
 
   // ギャラリーから開いたときは、戻る先もギャラリーにする（それ以外は処理状況の画面）。
-  const fromGallery = (useLocation().state as { from?: string } | null)?.from === 'gallery';
+  const fromGallery = (location.state as { from?: string } | null)?.from === 'gallery';
   const backTo = fromGallery ? '/gallery' : `/scans/${scan.id}`;
 
   return (
@@ -128,9 +131,9 @@ function Viewer({ scan, splatEnabled }: { scan: Scan; splatEnabled: boolean }) {
           <div key={active.key} className="absolute inset-0">
             {/* ビューアのプログラムを読み込んでいる間も「読み込んでいます」を出す。 */}
             <Suspense fallback={<Loading />}>
-              {active.key === 'mesh' && <MeshViewer ref={viewer} url={active.url} frame={frame} onState={onState} />}
+              {meshActive && <MeshViewer ref={viewer} url={active.url} frame={frame} onState={onState} />}
               {active.key === 'splat' && <SplatViewer ref={viewer} url={active.url} frame={frame} onState={onState} />}
-              {active.key === 'points' && (
+              {(active.key === 'points' || active.key === 'dense-points') && (
                 <PointCloudViewer ref={viewer} url={active.url} frame={frame} info={info ?? null} onState={onState} />
               )}
             </Suspense>
@@ -326,7 +329,7 @@ function Versions({ scan }: { scan: Scan }) {
 /** タブ。使えないタブは押せない状態で残す。 */
 function Tabs({ tabs, active, onSelect }: { tabs: ViewerTab[]; active: TabKey | null; onSelect: (key: TabKey) => void }) {
   return (
-    <div role="tablist" aria-label="表示する3Dデータ" className="grid flex-1 grid-cols-3 gap-1 rounded-lg bg-ink p-1">
+    <div role="tablist" aria-label="表示する3Dデータ" className="grid min-w-0 flex-1 auto-cols-fr grid-flow-col gap-1 rounded-lg bg-ink p-1">
       {tabs.map((tab) => {
         const selected = tab.key === active;
         const available = tab.url !== null;
@@ -339,7 +342,7 @@ function Tabs({ tabs, active, onSelect }: { tabs: ViewerTab[]; active: TabKey | 
             disabled={!available}
             title={available ? undefined : tab.reason}
             onClick={() => onSelect(tab.key)}
-            className={`min-h-9 rounded-md text-sm transition-colors ${
+            className={`min-h-11 rounded-md text-xs transition-colors sm:text-sm ${
               selected ? 'bg-raised font-semibold text-paper' : available ? 'text-mute hover:text-paper' : 'text-mute/50 line-through'
             }`}
           >

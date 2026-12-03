@@ -6,9 +6,11 @@
 //   - 実際の開始・終了時刻から計算した所要時間
 // 「全体の何%」のような、根拠の無い数字は出さない。
 import type { Scan } from '../api/types';
+import { Link } from 'react-router-dom';
 import { AlertIcon, CheckIcon, CloseIcon, DashIcon, SpinnerIcon } from '../ui/icons';
 import { LogViewer } from './LogViewer';
-import { buildStages, formatDuration, headline, stepDuration, type StageStatus, type StepView } from './stages';
+import { FrameUsagePanel } from './FrameUsagePanel';
+import { buildStages, formatDuration, headline, isDirectMesh, stepDuration, type StageStatus, type StepView } from './stages';
 
 interface Props {
   scan: Scan;
@@ -27,6 +29,7 @@ const toneClass = {
 export function ReconstructionProgress({ scan, now }: Props) {
   const head = headline(scan);
   const stages = buildStages(scan);
+  const direct = isDirectMesh(scan);
 
   // 全体の経過時間: 開始から「終了時刻」または「いま」まで。
   const started = scan.startedAt ? Date.parse(scan.startedAt) : null;
@@ -62,6 +65,35 @@ export function ReconstructionProgress({ scan, now }: Props) {
                   <StepRow key={step.name} scanId={scan.id} step={step} now={now} />
                 ))}
               </ul>
+            )}
+            {stage.key === 'sfm' && scan.status !== 'cancelled' && scan.status !== 'expired' && (
+              <FrameUsagePanel key={scan.id} scanId={scan.id} sfmStatus={stage.steps[0]?.status ?? 'pending'}
+                mvsStatus={stages.find((s) => s.key === 'mvs')?.steps[0]?.status ?? 'pending'} />
+            )}
+            {stage.key === 'sfm' && scan.assets.some((a) => a.kind === 'sparse_ply') && (
+              <Link className="inline-flex min-h-11 items-center text-sm underline underline-offset-4"
+                to={`/scans/${scan.id}/view?tab=points`}>
+                疎な点群を表示
+              </Link>
+            )}
+            {stage.key === 'mvs' && scan.assets.some((a) => a.kind === 'dense_ply') && (
+              <Link className="inline-flex min-h-11 items-center text-sm underline underline-offset-4"
+                to={`/scans/${scan.id}/view?tab=dense-points`}>
+                密な点群を表示
+              </Link>
+            )}
+            {stage.key === 'sparse_mesh' &&
+              scan.assets.some((a) => a.kind === (direct ? 'mesh_glb' : 'sparse_mesh_glb')) && (
+              <Link className="inline-flex min-h-11 items-center text-sm underline underline-offset-4"
+                to={`/scans/${scan.id}/view?tab=${direct ? 'mesh' : 'sparse-mesh'}`}>
+                疎なメッシュを表示
+              </Link>
+            )}
+            {stage.key === 'mesh' && !direct && scan.assets.some((a) => a.kind === 'mesh_glb') && (
+              <Link className="inline-flex min-h-11 items-center text-sm underline underline-offset-4"
+                to={`/scans/${scan.id}/view?tab=mesh`}>
+                密なメッシュを表示
+              </Link>
             )}
           </li>
         ))}

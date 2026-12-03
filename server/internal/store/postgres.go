@@ -237,6 +237,21 @@ func (p *Postgres) ClaimNext(ctx context.Context, now time.Time) (*scan.Scan, er
 }
 
 func (p *Postgres) UpdateStep(ctx context.Context, scanID string, st scan.Step) error {
+	if st.Name == scan.StepSparseMesh {
+		// ローリング更新中に旧APIが作ったジョブにも、この段階の結果を保存する。
+		res, err := p.db.ExecContext(ctx, `
+			INSERT INTO scan_steps (scan_id, name, position, status, started_at, finished_at, message, error_message)
+			SELECT id, $2, 1, $3, $4, $5, $6, $7 FROM scans WHERE id = $1
+			ON CONFLICT (scan_id, name) DO UPDATE
+			SET status = EXCLUDED.status, started_at = EXCLUDED.started_at, finished_at = EXCLUDED.finished_at,
+			    message = EXCLUDED.message, error_message = EXCLUDED.error_message`,
+			scanID, string(st.Name), string(st.Status), nullTime(st.StartedAt), nullTime(st.FinishedAt),
+			st.Message, st.ErrorMessage)
+		if err != nil {
+			return err
+		}
+		return requireOneRow(res)
+	}
 	res, err := p.db.ExecContext(ctx, `
 		UPDATE scan_steps
 		SET status = $3, started_at = $4, finished_at = $5, message = $6, error_message = $7

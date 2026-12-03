@@ -520,7 +520,12 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ws, wsErr := s.root.Scan(sc.ID)
+	allStages := r.URL.Query().Get("stages") == "2"
 	for _, st := range d.Steps {
+		// 配信済みの旧Web画面は未知のステップ名を読めない。新しい画面が明示したときに追加する。
+		if st.Name == scan.StepSparseMesh && !allStages {
+			continue
+		}
 		sr := stepResponse{Name: st.Name, Status: st.Status, StartedAt: st.StartedAt, FinishedAt: st.FinishedAt,
 			Message: st.Message, Error: st.ErrorMessage}
 		if wsErr == nil {
@@ -529,6 +534,9 @@ func (s *Server) handleGetScan(w http.ResponseWriter, r *http.Request) {
 			}
 			if st.Name == scan.StepSplat && st.Status == scan.StepRunning {
 				sr.Progress = splatProgress(ws.LogPath(st.Name), s.pipelineFor(r.Context()).SplatIterations)
+			}
+			if st.Name == scan.StepMVS && st.Status == scan.StepSucceeded && sr.HasLog {
+				sr.Message += openMVSDetail(ws.LogPath(st.Name))
 			}
 		}
 		resp.Steps = append(resp.Steps, sr)
@@ -561,7 +569,7 @@ func (s *Server) handleGetLogs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if step == "" {
-		writeError(w, http.StatusBadRequest, "bad_step", "step には sfm / mvs / mesh / splat / sog のいずれかを指定してください。")
+		writeError(w, http.StatusBadRequest, "bad_step", "step には sfm / sparse_mesh / mvs / mesh / splat / sog のいずれかを指定してください。")
 		return
 	}
 	ws, err := s.root.Scan(d.Scan.ID)

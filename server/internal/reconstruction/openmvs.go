@@ -37,13 +37,10 @@ import (
 
 const openMVSDirName = "openmvs"
 
-// runOpenMVSDensify は MVS の段階（歪み補正 → OpenMVS の形式へ → 密な点群）。
+// runOpenMVSDensify は歪み補正済みの画像とモデルから密な点群を作る。
 func (p *Pipeline) runOpenMVSDensify(ctx context.Context, job Job) (string, error) {
 	ws := job.WS
 	logPath := ws.LogPath(scan.StepMVS)
-	if err := p.undistort(ctx, ws, logPath, p.cfg.MVSTimeout); err != nil {
-		return "", err
-	}
 	dir := filepath.Join(ws.DenseDir(), openMVSDirName)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", err
@@ -81,7 +78,7 @@ func (p *Pipeline) runOpenMVSMesh(ctx context.Context, job Job, rep Reporter) (s
 	if err := p.openmvs(ctx, logPath, p.cfg.MeshTimeout, "ReconstructMesh",
 		"-w", dir,
 		"-i", filepath.Join(dir, "scene_dense.mvs"),
-		"-p", filepath.Join(dir, "scene_dense.ply"),
+		"-p", denseCloudPath(ws),
 		"-o", mesh,
 		"--target-face-num", strconv.Itoa(p.cfg.OpenMVSMaxFaces)); err != nil {
 		return "", err

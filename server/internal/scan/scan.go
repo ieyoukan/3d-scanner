@@ -51,6 +51,8 @@ type StepName string
 const (
 	// StepSfM: Structure from Motion。写真からカメラの位置・向きと疎な点群を求める。全員の入力。
 	StepSfM StepName = "sfm"
+	// StepSparseMesh は SfM の疎な点群から比較用のメッシュを作る。
+	StepSparseMesh StepName = "sparse_mesh"
 	// StepMVS: Multi-View Stereo。画素ごとの奥行きを求めて密な点群を作る（COLMAP では CUDA が必要）。
 	StepMVS StepName = "mvs"
 	// StepMesh: 点群から三角形メッシュを作り、テクスチャを貼り、GLB に変換する。
@@ -62,8 +64,8 @@ const (
 )
 
 // StepOrder は画面に並べる順番であり、DB に行を作る順番でもある。
-// 実行順は reconstruction パッケージが決める（sfm →（mvs → mesh）→（splat → sog））。
-var StepOrder = []StepName{StepSfM, StepMVS, StepMesh, StepSplat, StepSOG}
+// 実行順は reconstruction パッケージが決める（sfm → sparse_mesh → mvs → mesh → splat → sog）。
+var StepOrder = []StepName{StepSfM, StepSparseMesh, StepMVS, StepMesh, StepSplat, StepSOG}
 
 // StepStatus は1ステップの状態。
 type StepStatus string
@@ -84,10 +86,14 @@ type AssetKind string
 const (
 	// AssetSparsePLY: SfM の疎な点群（色付きの点の集まり）。
 	AssetSparsePLY AssetKind = "sparse_ply"
+	// AssetDensePLY は MVS が生成し、密なメッシュ化に渡した点群。
+	AssetDensePLY AssetKind = "dense_ply"
 	// AssetSceneJSON: SfM 結果の要約（上方向・中心・カメラ位置）。ビューアが初期視点を決めるのに使う。
 	AssetSceneJSON AssetKind = "scene_json"
 	// AssetMeshGLB: テクスチャ付きメッシュ（glTF バイナリ）。
 	AssetMeshGLB AssetKind = "mesh_glb"
+	// AssetSparseMeshGLB は疎な点群から作った比較用のメッシュ。
+	AssetSparseMeshGLB AssetKind = "sparse_mesh_glb"
 	// AssetGaussianPLY: 3DGS の学習結果（ガウシアンの集まり。メッシュではない）。
 	AssetGaussianPLY AssetKind = "gaussian_ply"
 	// AssetGaussianSOG: 3DGS を Web 向けに圧縮したもの。
@@ -105,11 +111,13 @@ type AssetInfo struct {
 // Assets は「知っている成果物の種類」の一覧表。
 // API は URL の {kind} をこの表で検証するので、表に無い文字列でファイルを読まれることはない。
 var Assets = map[AssetKind]AssetInfo{
-	AssetSparsePLY:   {ContentType: "application/octet-stream", DownloadName: "sparse-points.ply"},
-	AssetSceneJSON:   {ContentType: "application/json", DownloadName: "scene.json"},
-	AssetMeshGLB:     {ContentType: "model/gltf-binary", DownloadName: "mesh.glb"},
-	AssetGaussianPLY: {ContentType: "application/octet-stream", DownloadName: "splat.ply"},
-	AssetGaussianSOG: {ContentType: "application/octet-stream", DownloadName: "scene.sog"},
+	AssetSparsePLY:     {ContentType: "application/octet-stream", DownloadName: "sparse-points.ply"},
+	AssetDensePLY:      {ContentType: "application/octet-stream", DownloadName: "dense-points.ply"},
+	AssetSceneJSON:     {ContentType: "application/json", DownloadName: "scene.json"},
+	AssetMeshGLB:       {ContentType: "model/gltf-binary", DownloadName: "mesh.glb"},
+	AssetSparseMeshGLB: {ContentType: "model/gltf-binary", DownloadName: "sparse-mesh.glb"},
+	AssetGaussianPLY:   {ContentType: "application/octet-stream", DownloadName: "splat.ply"},
+	AssetGaussianSOG:   {ContentType: "application/octet-stream", DownloadName: "scene.sog"},
 }
 
 // Scan はスキャン1件。DB の scans テーブル1行に対応する。
@@ -219,7 +227,7 @@ type SplatJob struct {
 // Viewable は「3Dビューアで見られる成果物」かどうか。
 // 疎な点群（sparse_ply）は SfM の確認用であり、これだけでは完成とみなさない。
 func (k AssetKind) Viewable() bool {
-	return k == AssetMeshGLB || k == AssetGaussianPLY || k == AssetGaussianSOG
+	return k == AssetMeshGLB || k == AssetSparseMeshGLB || k == AssetGaussianPLY || k == AssetGaussianSOG
 }
 
 // Outcome は Summarize の結果。

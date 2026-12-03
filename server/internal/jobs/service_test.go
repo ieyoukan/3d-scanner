@@ -195,7 +195,7 @@ func TestWorkerRunsJobToSuccess(t *testing.T) {
 	if sfm.Status != scan.StepSucceeded || sfm.Message != "5枚中5枚" || sfm.StartedAt == nil || sfm.FinishedAt == nil {
 		t.Errorf("SfM ステップ = %+v", sfm)
 	}
-	if mvs := d.Steps[1]; mvs.Status != scan.StepSkipped || mvs.Message != "GPU なし" || mvs.StartedAt != nil {
+	if mvs := d.Steps[2]; mvs.Status != scan.StepSkipped || mvs.Message != "GPU なし" || mvs.StartedAt != nil {
 		t.Errorf("MVS ステップ = %+v（開始していないので StartedAt は無いはず）", mvs)
 	}
 }
@@ -219,7 +219,7 @@ func TestWorkerRecordsPartialAndFailure(t *testing.T) {
 		if d.Scan.ErrorCode != "splat_failed" || d.Scan.ErrorMessage == "" {
 			t.Errorf("スキャン = %+v", d.Scan)
 		}
-		if splat := d.Steps[3]; splat.Status != scan.StepFailed || splat.ErrorMessage != "メモリ不足の可能性があります。" || splat.Message != "" {
+		if splat := d.Steps[4]; splat.Status != scan.StepFailed || splat.ErrorMessage != "メモリ不足の可能性があります。" || splat.Message != "" {
 			t.Errorf("3DGS ステップ = %+v", splat)
 		}
 		if !exists(filepath.Join(ws.OutputDir(), "mesh.glb")) {

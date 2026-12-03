@@ -48,6 +48,7 @@ export function statusBadge(status: ScanStatus): { label: string; tone: Tone } |
 export function formatLabels(kinds: AssetKind[]): string[] {
   const labels: string[] = [];
   if (kinds.includes('mesh_glb')) labels.push('メッシュ');
+  if (kinds.includes('sparse_mesh_glb')) labels.push('疎なメッシュ');
   if (kinds.includes('gaussian_sog') || kinds.includes('gaussian_ply')) labels.push('3DGS');
   if (labels.length === 0 && kinds.includes('sparse_ply')) labels.push('点群のみ');
   return labels;
@@ -55,7 +56,7 @@ export function formatLabels(kinds: AssetKind[]): string[] {
 
 /** カードを押したときの行き先。見られるものがあればビューア、無ければ処理状況の画面。 */
 export function destination(item: Pick<GalleryItem, 'id' | 'assetKinds' | 'status'>): string {
-  const viewable = item.assetKinds.some((k) => k === 'mesh_glb' || k === 'gaussian_sog' || k === 'gaussian_ply');
+  const viewable = item.assetKinds.some((k) => k === 'mesh_glb' || k === 'sparse_mesh_glb' || k === 'gaussian_sog' || k === 'gaussian_ply');
   const finished = item.status === 'succeeded' || item.status === 'partial';
   return finished && viewable ? `/scans/${item.id}/view` : `/scans/${item.id}`;
 }

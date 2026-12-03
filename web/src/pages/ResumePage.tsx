@@ -75,7 +75,9 @@ function Resume({ scan, config }: { scan: Scan; config: ServerConfig }) {
   const [sending, setSending] = useState(false);
   const info = useSceneInfo(scan);
   // AR で撮るときは、前回の3Dデータを位置合わせして重ねる（地図の真上・中心・カメラ位置と、メッシュ）。
-  const meshUrl = scan.assets.find((a) => a.kind === 'mesh_glb')?.url ?? null;
+  const meshUrl = scan.assets.find((a) => a.kind === 'mesh_glb')?.url
+    ?? scan.assets.find((a) => a.kind === 'sparse_mesh_glb')?.url
+    ?? null;
   // 風景モードのスキャンは、中心とドームを使わないので重ねない（歩いた道を出す、ふつうの風景モードで撮る）。
   const arReference = useMemo<ArReference | undefined>(
     () =>
