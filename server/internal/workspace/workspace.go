@@ -277,12 +277,13 @@ func Open(dir string) (*Scan, error) {
 func (s *Scan) Dir() string { return s.dir }
 
 // よく使う場所。文字列の連結を各所に散らさないための小さなメソッド群。
-func (s *Scan) ImagesDir() string    { return filepath.Join(s.dir, "images") }
-func (s *Scan) DatabasePath() string { return filepath.Join(s.dir, "database.db") }
-func (s *Scan) SparseDir() string    { return filepath.Join(s.dir, "sparse") }
-func (s *Scan) DenseDir() string     { return filepath.Join(s.dir, "dense") }
-func (s *Scan) OutputDir() string    { return filepath.Join(s.dir, "output") }
-func (s *Scan) LogsDir() string      { return filepath.Join(s.dir, "logs") }
+func (s *Scan) ImagesDir() string       { return filepath.Join(s.dir, "images") }
+func (s *Scan) DatabasePath() string    { return filepath.Join(s.dir, "database.db") }
+func (s *Scan) SparseDir() string       { return filepath.Join(s.dir, "sparse") }
+func (s *Scan) DenseDir() string        { return filepath.Join(s.dir, "dense") }
+func (s *Scan) OutputDir() string       { return filepath.Join(s.dir, "output") }
+func (s *Scan) DepthFramesPath() string { return filepath.Join(s.OutputDir(), "depth-frames.json") }
+func (s *Scan) LogsDir() string         { return filepath.Join(s.dir, "logs") }
 
 // ThumbnailPath はギャラリー用の縮小画像（受付時に1枚目の写真から作る）の場所を返す。
 // 作業ディレクトリの直下に置くので、やり直し（ResetDerived）では消えない。

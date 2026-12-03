@@ -209,6 +209,51 @@ func (e *testEnv) createScan(n int) string {
 }
 
 // waitScan は状態が終了状態になるまで GET を繰り返す（画面のポーリングと同じ）。
+func TestFrameUsageShowsSelectedSfMModel(t *testing.T) {
+	e := newTestEnv(t, nil)
+	id := e.createScan(3)
+	path := "/api/scans/" + id + "/frames"
+	type frameList struct{ Items []frameUsage }
+	pending := decode[frameList](t, e.do("GET", path, nil))
+	if len(pending.Items) != 3 || pending.Items[0].Registered != nil {
+		t.Fatalf("SfM前の写真 = %+v", pending.Items)
+	}
+	ws, err := e.root.Scan(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ws.ModelTextDir(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	model := "1 1 0 0 0 0 0 1 1 frame_0001.jpg\n\n2 1 0 0 0 0 0 2 1 frame_0003.jpg\n\n"
+	if err := os.WriteFile(filepath.Join(ws.ModelTextDir(), "images.txt"), []byte(model), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.UpdateStep(context.Background(), id, scan.Step{Name: scan.StepSfM, Status: scan.StepSucceeded}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ws.DepthFramesPath(), []byte(`["frame_0003.jpg"]`), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.UpdateStep(context.Background(), id, scan.Step{Name: scan.StepMVS, Status: scan.StepSucceeded}); err != nil {
+		t.Fatal(err)
+	}
+	result := decode[frameList](t, e.do("GET", path, nil))
+	for i, want := range []bool{true, false, true} {
+		if f := result.Items[i]; f.Index != i+1 || f.Registered == nil || *f.Registered != want {
+			t.Fatalf("%d枚目 = %+v", i+1, f)
+		}
+		if got := result.Items[i].DepthMap; got == nil || *got != (i == 2) {
+			t.Fatalf("%d枚目の奥行き画像の有無 = %v", i+1, got)
+		}
+	}
+	preview := e.do("GET", result.Items[1].PreviewURL, nil)
+	if preview.Code != http.StatusOK || preview.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("未採用の写真の縮小画像: HTTP %d", preview.Code)
+	}
+	wantError(t, e.do("GET", path+"/thumbnail.jpg", nil), http.StatusNotFound, "not_found")
+}
+
 func (e *testEnv) waitScan(id string) scanResponse {
 	e.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -321,8 +366,12 @@ func TestScanLifecycle(t *testing.T) {
 	}
 
 	// ワーカーが動く前は queued で、待ち順が分かる。
-	queued := decode[scanResponse](t, e.do("GET", "/api/scans/"+created.ID, nil))
-	if queued.Status != scan.StatusQueued || queued.QueuePosition == nil || *queued.QueuePosition != 0 || len(queued.Steps) != 5 {
+	legacy := decode[scanResponse](t, e.do("GET", "/api/scans/"+created.ID, nil))
+	if len(legacy.Steps) != len(scan.StepOrder)-1 {
+		t.Fatalf("旧Web画面向けのステップ数 = %d", len(legacy.Steps))
+	}
+	queued := decode[scanResponse](t, e.do("GET", "/api/scans/"+created.ID+"?stages=2", nil))
+	if queued.Status != scan.StatusQueued || queued.QueuePosition == nil || *queued.QueuePosition != 0 || len(queued.Steps) != len(scan.StepOrder) {
 		t.Fatalf("queued の応答 = %+v", queued)
 	}
 	// 処理前は成果物を配信しない。

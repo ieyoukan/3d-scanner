@@ -188,7 +188,7 @@ func (p *Pipeline) Run(ctx context.Context, job Job, rep Reporter) error {
 			return ctx.Err()
 		}
 		// SfM が無いとカメラの位置が分からないので、どちらの分岐も始められない。
-		for _, s := range []scan.StepName{scan.StepMVS, scan.StepMesh, scan.StepSplat, scan.StepSOG} {
+		for _, s := range scan.StepOrder[1:] {
 			rep.StepFinished(ctx, s, scan.StepSkipped, "SfM が失敗したため実行していません。")
 		}
 		return nil
@@ -571,42 +571,88 @@ func (p *Pipeline) selectBestModel(ctx context.Context, ws *workspace.Scan, logP
 }
 
 // ---------------------------------------------------------------------------
-// メッシュ分岐（MVS → Mesh）
+// メッシュ分岐（疎な点群 → 比較用メッシュ、MVS → 密なメッシュ）
 // ---------------------------------------------------------------------------
 
 // runMeshBranch はメッシュ分岐を実行し、メッシュ（GLB）が出来たかを返す。
 func (p *Pipeline) runMeshBranch(ctx context.Context, job Job, rep Reporter) bool {
 	if !p.cfg.EnableMesh {
+		rep.StepFinished(ctx, scan.StepSparseMesh, scan.StepSkipped, "設定でメッシュ生成が無効になっています。")
 		rep.StepFinished(ctx, scan.StepMVS, scan.StepSkipped, "設定でメッシュ生成が無効になっています。")
 		rep.StepFinished(ctx, scan.StepMesh, scan.StepSkipped, "設定でメッシュ生成が無効になっています。")
 		return false
 	}
 
 	kind := p.MeshKind()
-	switch kind {
-	case MeshKindDense, MeshKindOpenMVS:
-		mvs := func() (string, error) { return p.runDenseMVS(ctx, job) }
-		if kind == MeshKindOpenMVS {
-			mvs = func() (string, error) { return p.runOpenMVSDensify(ctx, job) }
-		}
-		if err := p.step(ctx, rep, scan.StepMVS, mvs); err != nil {
-			if ctx.Err() == nil {
-				rep.StepFinished(ctx, scan.StepMesh, scan.StepSkipped, "MVS が失敗したため実行していません。")
+	if kind == MeshKindSparse {
+		// 疎なメッシュだけを作る構成では、従来の mesh_glb URL で配信する。
+		rep.StepFinished(ctx, scan.StepSparseMesh, scan.StepSkipped, "疎な点群から作るメッシュは mesh_glb として保存します。")
+		rep.StepFinished(ctx, scan.StepMVS, scan.StepSkipped, "この構成では密な復元を実行しません。")
+		return p.step(ctx, rep, scan.StepMesh, func() (string, error) {
+			if err := p.undistort(ctx, job.WS, job.WS.LogPath(scan.StepMesh), p.cfg.MeshTimeout); err != nil {
+				return "", err
 			}
-			return false
-		}
-	default:
-		// 「実行しなかった」ことと理由を隠さず記録する。
-		rep.StepFinished(ctx, scan.StepMVS, scan.StepSkipped,
-			"このサーバーには密な復元の手段（CUDA 対応の COLMAP か OpenMVS）が無いため、実行できません。"+
-				"代わりに、疎な点群から簡易メッシュを作ります。")
+			return p.runMesh(ctx, job, rep, false, scan.AssetMeshGLB)
+		}) == nil
 	}
 
-	// メッシュ分岐の失敗は 3DGS 分岐を止めない。エラーは step が Reporter に伝え済み。
-	if kind == MeshKindOpenMVS {
-		return p.step(ctx, rep, scan.StepMesh, func() (string, error) { return p.runOpenMVSMesh(ctx, job, rep) }) == nil
+	// 両方のメッシュは同じ歪み補正結果を使う。疎なメッシュに失敗しても密な復元を試す。
+	prepared := false
+	sparseOK := p.step(ctx, rep, scan.StepSparseMesh, func() (string, error) {
+		if err := p.undistort(ctx, job.WS, job.WS.LogPath(scan.StepSparseMesh), p.cfg.MeshTimeout); err != nil {
+			return "", err
+		}
+		prepared = true
+		return p.runMesh(ctx, job, rep, false, scan.AssetSparseMeshGLB)
+	}) == nil
+	if ctx.Err() != nil {
+		return false
 	}
-	return p.step(ctx, rep, scan.StepMesh, func() (string, error) { return p.runMesh(ctx, job, rep, kind == MeshKindDense) }) == nil
+	if err := p.step(ctx, rep, scan.StepMVS, func() (string, error) {
+		if !prepared {
+			if err := p.undistort(ctx, job.WS, job.WS.LogPath(scan.StepMVS), p.cfg.MVSTimeout); err != nil {
+				return "", err
+			}
+		}
+		var message string
+		var err error
+		path := filepath.Join(job.WS.DenseDir(), "fused.ply")
+		if kind == MeshKindOpenMVS {
+			message, err = p.runOpenMVSDensify(ctx, job)
+			path = filepath.Join(job.WS.DenseDir(), openMVSDirName, "scene_dense.ply")
+		} else {
+			message, err = p.runDenseMVS(ctx, job)
+		}
+		if err != nil {
+			return "", err
+		}
+		// 後段のメッシュ化も、MVSの段階で保存した点群を読む。
+		dst := denseCloudPath(job.WS)
+		if err := replaceChecked(path, dst, 1024, []byte("ply")); err != nil {
+			return "", err
+		}
+		if err := saveDepthFrames(job.WS, kind); err != nil {
+			p.log.Warn("奥行き画像を作れた写真の一覧を保存できません", "scan", job.ID, "error", err)
+		}
+		return message, p.publish(ctx, rep, scan.AssetDensePLY, dst, 1024, []byte("ply"))
+	}); err != nil {
+		if ctx.Err() == nil {
+			rep.StepFinished(ctx, scan.StepMesh, scan.StepSkipped, "MVS が失敗したため実行していません。")
+		}
+		return sparseOK
+	}
+
+	var detailed func() (string, error)
+	if kind == MeshKindOpenMVS {
+		detailed = func() (string, error) { return p.runOpenMVSMesh(ctx, job, rep) }
+	} else {
+		detailed = func() (string, error) { return p.runMesh(ctx, job, rep, true, scan.AssetMeshGLB) }
+	}
+	return p.step(ctx, rep, scan.StepMesh, detailed) == nil || sparseOK
+}
+
+func denseCloudPath(ws *workspace.Scan) string {
+	return filepath.Join(ws.OutputDir(), scan.Assets[scan.AssetDensePLY].DownloadName)
 }
 
 // undistort は「レンズの歪みを取り除いた画像」と、それに対応するカメラ（歪みなしの PINHOLE）を作る。
@@ -639,10 +685,6 @@ func (p *Pipeline) undistort(ctx context.Context, ws *workspace.Scan, logPath st
 func (p *Pipeline) runDenseMVS(ctx context.Context, job Job) (string, error) {
 	ws := job.WS
 	logPath := ws.LogPath(scan.StepMVS)
-
-	if err := p.undistort(ctx, ws, logPath, p.cfg.MVSTimeout); err != nil {
-		return "", err
-	}
 
 	// PatchMatch ステレオ: 各画像の各画素について「奥行き」と「面の向き（法線）」を推定する。
 	//   ある画素の奥行きを仮定すると、その3D点が隣の写真のどこに写るかが決まる。
@@ -680,30 +722,31 @@ func (p *Pipeline) runDenseMVS(ctx context.Context, job Job) (string, error) {
 
 // runMesh は点群から三角形メッシュを作り、テクスチャを貼り、GLB にする。
 //
-// 入力: dense=true なら dense/fused.ply（密な点群）、false なら sparse/0（疎な点群）
-// 出力: output/mesh.glb
-func (p *Pipeline) runMesh(ctx context.Context, job Job, rep Reporter, dense bool) (string, error) {
+// 入力: dense=true なら保存した密な点群、false なら疎な点群。
+// 出力: mesh.glb または、独立して配信する sparse-mesh.glb。
+func (p *Pipeline) runMesh(ctx context.Context, job Job, rep Reporter, dense bool, asset scan.AssetKind) (string, error) {
 	ws := job.WS
-	logPath := ws.LogPath(scan.StepMesh)
-	meshed := filepath.Join(ws.DenseDir(), "meshed.ply")
+	step := scan.StepMesh
+	name := "meshed"
+	if asset == scan.AssetSparseMeshGLB {
+		step = scan.StepSparseMesh
+		name = "sparse-meshed"
+	}
+	logPath := ws.LogPath(step)
+	meshed := filepath.Join(ws.DenseDir(), name+".ply")
 
 	var kind string
 	if dense {
 		kind = "密な点群から"
 		// ポアソン表面再構成: 点とその法線から「内側か外側か」を表す滑らかな関数を解き、
 		// その境界面を三角形で取り出す。穴の無い滑らかな面になるが、点の無い所にも面を張る。
-		//   入力: dense/fused.ply（法線つき）    出力: dense/meshed.ply
-		args := []string{"poisson_mesher", "--input_path", filepath.Join(ws.DenseDir(), "fused.ply"), "--output_path", meshed}
+		args := []string{"poisson_mesher", "--input_path", denseCloudPath(ws), "--output_path", meshed}
 		args = p.withThreads(args, "--PoissonMeshing.num_threads")
 		if err := p.colmap(ctx, logPath, p.cfg.MeshTimeout, args...); err != nil {
 			return "", err
 		}
 	} else {
 		kind = "疎な点群からの簡易版"
-		// 密な復元を省いた場合は、テクスチャ貼りに必要な歪み補正をここで行う。
-		if err := p.undistort(ctx, ws, logPath, p.cfg.MeshTimeout); err != nil {
-			return "", err
-		}
 		// ドロネー・メッシュ化（疎）: 3D点を四面体で埋め尽くし（ドロネー四面体分割）、
 		// 「カメラからその点が見えた」という視線の情報を使って各四面体を内側/外側に分け（グラフカット）、
 		// その境界を面として取り出す。点が数千個しかないので形は粗い。
@@ -728,6 +771,9 @@ func (p *Pipeline) runMesh(ctx context.Context, job Job, rep Reporter, dense boo
 	//   入力: dense/（歪み補正済みの画像とカメラ）、dense/meshed.ply
 	//   出力: dense/textured/mesh.ply（面ごとの UV つき）、dense/textured/texture.png
 	texturedDir := filepath.Join(ws.DenseDir(), "textured")
+	if asset == scan.AssetSparseMeshGLB {
+		texturedDir = filepath.Join(ws.DenseDir(), "sparse-textured")
+	}
 	args := []string{"mesh_texturer",
 		"--workspace_path", ws.DenseDir(),
 		"--input_path", meshed,
@@ -759,7 +805,7 @@ func (p *Pipeline) runMesh(ctx context.Context, job Job, rep Reporter, dense boo
 	// 形状・材質・テクスチャ画像がすべて入るので配信しやすい。
 	//   -noq: 頂点の量子化（座標を整数に丸めて小さくする拡張）を使わない。
 	//         ファイルは少し大きくなるが、拡張に対応していないソフトでも読める。
-	glb := filepath.Join(ws.OutputDir(), "mesh.glb")
+	glb := filepath.Join(ws.OutputDir(), scan.Assets[asset].DownloadName)
 	if _, err := p.run.Run(ctx, cmdrun.Command{
 		Name:    p.cfg.GltfpackBin,
 		Args:    []string{"-i", objPath, "-o", glb, "-noq"},
@@ -769,7 +815,7 @@ func (p *Pipeline) runMesh(ctx context.Context, job Job, rep Reporter, dense boo
 		return "", err
 	}
 	// GLB の先頭4バイトは必ず "glTF"。
-	if err := p.publish(ctx, rep, scan.AssetMeshGLB, glb, 1024, []byte("glTF")); err != nil {
+	if err := p.publish(ctx, rep, asset, glb, 1024, []byte("glTF")); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("頂点%d・面%dのメッシュ（%s）にテクスチャを貼りました。", len(mesh.Vertices), len(mesh.Faces), kind), nil

@@ -9,6 +9,7 @@
 import type {
   ApiErrorDetail,
   CreateScanResult,
+  FrameUsage,
   GalleryPage,
   LocalizeOptions,
   LocalizeResult,
@@ -73,7 +74,11 @@ export function fetchConfig(signal?: AbortSignal): Promise<ServerConfig> {
 }
 
 export function fetchScan(id: string, signal?: AbortSignal): Promise<Scan> {
-  return getJSON<Scan>(`/api/scans/${encodeURIComponent(id)}`, signal);
+  return getJSON<Scan>(`/api/scans/${encodeURIComponent(id)}?stages=2`, signal);
+}
+
+export function fetchFrameUsage(id: string, signal?: AbortSignal): Promise<{ items: FrameUsage[] }> {
+  return getJSON(`/api/scans/${encodeURIComponent(id)}/frames`, signal);
 }
 
 /** ステップの処理ログ（テキスト）を取得する。 */

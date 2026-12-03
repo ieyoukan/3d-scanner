@@ -333,7 +333,7 @@ func TestRunSparseModeFullSuccess(t *testing.T) {
 	}
 
 	wantSteps(t, rep, map[scan.StepName]scan.StepStatus{
-		scan.StepSfM: scan.StepSucceeded, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSucceeded,
+		scan.StepSfM: scan.StepSucceeded, scan.StepSparseMesh: scan.StepSkipped, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSucceeded,
 		scan.StepSplat: scan.StepSucceeded, scan.StepSOG: scan.StepSucceeded,
 	})
 	wantAssets(t, rep, scan.AssetSparsePLY, scan.AssetSceneJSON, scan.AssetMeshGLB, scan.AssetGaussianPLY, scan.AssetGaussianSOG)
@@ -342,7 +342,7 @@ func TestRunSparseModeFullSuccess(t *testing.T) {
 	}
 
 	// スキップの理由が利用者に分かる形で残っている。
-	if msg := rep.messages[scan.StepMVS]; !strings.Contains(msg, "CUDA") {
+	if msg := rep.messages[scan.StepMVS]; !strings.Contains(msg, "密な復元") {
 		t.Errorf("MVS を省いた理由が説明されていない: %q", msg)
 	}
 	// 成功メッセージに実際の数値が入っている（作り物の進捗ではない）。
@@ -435,7 +435,7 @@ func TestRunDenseModeWithGPU(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(run.calls, " | ")
-	want := "colmap image_undistorter | colmap patch_match_stereo | colmap stereo_fusion | colmap poisson_mesher | colmap mesh_texturer | gltfpack"
+	want := "colmap image_undistorter | colmap delaunay_mesher | colmap mesh_texturer | gltfpack | colmap patch_match_stereo | colmap stereo_fusion | colmap poisson_mesher | colmap mesh_texturer | gltfpack"
 	if !strings.Contains(got, want) {
 		t.Fatalf("密な復元の順番が違う:\n got: %s\nwant(部分): %s", got, want)
 	}
@@ -443,7 +443,7 @@ func TestRunDenseModeWithGPU(t *testing.T) {
 		t.Errorf("image_undistorter は1回だけ実行するはず: %s", got)
 	}
 	wantSteps(t, rep, map[scan.StepName]scan.StepStatus{
-		scan.StepSfM: scan.StepSucceeded, scan.StepMVS: scan.StepSucceeded, scan.StepMesh: scan.StepSucceeded,
+		scan.StepSfM: scan.StepSucceeded, scan.StepSparseMesh: scan.StepSucceeded, scan.StepMVS: scan.StepSucceeded, scan.StepMesh: scan.StepSucceeded,
 		scan.StepSplat: scan.StepSucceeded, scan.StepSOG: scan.StepSucceeded,
 	})
 	if !strings.Contains(strings.Join(run.args["colmap patch_match_stereo"], " "), "--PatchMatchStereo.geom_consistency true") {
@@ -467,12 +467,12 @@ func TestRunOpenMVSMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(run.calls, " | ")
-	want := "colmap image_undistorter | InterfaceCOLMAP | DensifyPointCloud | ReconstructMesh | TextureMesh | gltfpack"
+	want := "colmap image_undistorter | colmap delaunay_mesher | colmap mesh_texturer | gltfpack | InterfaceCOLMAP | DensifyPointCloud | ReconstructMesh | TextureMesh | gltfpack"
 	if !strings.Contains(got, want) {
 		t.Fatalf("OpenMVS の順番が違う:\n got: %s\nwant(部分): %s", got, want)
 	}
 	wantSteps(t, rep, map[scan.StepName]scan.StepStatus{
-		scan.StepSfM: scan.StepSucceeded, scan.StepMVS: scan.StepSucceeded, scan.StepMesh: scan.StepSucceeded,
+		scan.StepSfM: scan.StepSucceeded, scan.StepSparseMesh: scan.StepSucceeded, scan.StepMVS: scan.StepSucceeded, scan.StepMesh: scan.StepSucceeded,
 		scan.StepSplat: scan.StepSucceeded, scan.StepSOG: scan.StepSucceeded,
 	})
 	for key, want := range map[string]string{
@@ -487,10 +487,31 @@ func TestRunOpenMVSMode(t *testing.T) {
 	if !strings.Contains(rep.messages[scan.StepMVS], "295010点") || !strings.Contains(rep.messages[scan.StepMesh], "2 面") {
 		t.Errorf("要約: MVS=%q Mesh=%q", rep.messages[scan.StepMVS], rep.messages[scan.StepMesh])
 	}
+	wantAssets(t, rep, scan.AssetSparsePLY, scan.AssetSceneJSON, scan.AssetSparseMeshGLB, scan.AssetDensePLY, scan.AssetMeshGLB, scan.AssetGaussianPLY, scan.AssetGaussianSOG)
 	// MTL の「Tr 1（透明）」は消え、不透明（d 1）になっている。
 	mtl, _ := os.ReadFile(filepath.Join(job.WS.DenseDir(), "openmvs", "textured.mtl"))
 	if strings.Contains(string(mtl), "Tr ") || !strings.Contains(string(mtl), "d 1") || !strings.Contains(string(mtl), "map_Kd") {
 		t.Errorf("MTL が直っていない:\n%s", mtl)
+	}
+}
+
+func TestOpenMVSFailureKeepsSparseMesh(t *testing.T) {
+	run, rep, job := newFakeRunner(), newFakeReporter(), newJob(t)
+	run.fail["DensifyPointCloud"] = &cmdrun.ExitError{Command: "DensifyPointCloud", ExitCode: 1}
+	cfg := testPipelineConfig()
+	cfg.EnableSplat = false
+	p := New(cfg, run, Capabilities{OpenMVS: true}, nil)
+	if err := p.Run(context.Background(), job, rep); err != nil {
+		t.Fatal(err)
+	}
+	wantSteps(t, rep, map[scan.StepName]scan.StepStatus{
+		scan.StepSfM: scan.StepSucceeded, scan.StepSparseMesh: scan.StepSucceeded,
+		scan.StepMVS: scan.StepFailed, scan.StepMesh: scan.StepSkipped,
+		scan.StepSplat: scan.StepSkipped, scan.StepSOG: scan.StepSkipped,
+	})
+	wantAssets(t, rep, scan.AssetSparsePLY, scan.AssetSceneJSON, scan.AssetSparseMeshGLB)
+	if got := rep.outcome().Status; got != scan.StatusPartial {
+		t.Fatalf("疎なメッシュを残せるときの状態 = %s", got)
 	}
 }
 
@@ -557,7 +578,7 @@ func TestRunSfMFailureSkipsEverything(t *testing.T) {
 		t.Errorf("失敗後もコマンドを実行した: %v", run.calls)
 	}
 	wantSteps(t, rep, map[scan.StepName]scan.StepStatus{
-		scan.StepSfM: scan.StepFailed, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSkipped,
+		scan.StepSfM: scan.StepFailed, scan.StepSparseMesh: scan.StepSkipped, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSkipped,
 		scan.StepSplat: scan.StepSkipped, scan.StepSOG: scan.StepSkipped,
 	})
 	wantAssets(t, rep)
@@ -637,7 +658,7 @@ func TestRunPartialSuccess(t *testing.T) {
 				r.fail["colmap mesh_texturer"] = &cmdrun.ExitError{Command: "colmap", ExitCode: 1}
 			},
 			wantSteps: map[scan.StepName]scan.StepStatus{
-				scan.StepSfM: scan.StepSucceeded, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepFailed,
+				scan.StepSfM: scan.StepSucceeded, scan.StepSparseMesh: scan.StepSkipped, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepFailed,
 				scan.StepSplat: scan.StepSucceeded, scan.StepSOG: scan.StepSucceeded,
 			},
 			wantAssets: []scan.AssetKind{scan.AssetSparsePLY, scan.AssetSceneJSON, scan.AssetGaussianPLY, scan.AssetGaussianSOG},
@@ -647,7 +668,7 @@ func TestRunPartialSuccess(t *testing.T) {
 			name:  "3DGS が失敗しても Mesh は残る（SOG は実行しない）",
 			setup: func(r *fakeRunner) { r.fail["opensplat"] = fmt.Errorf("opensplat: %w", cmdrun.ErrTimeout) },
 			wantSteps: map[scan.StepName]scan.StepStatus{
-				scan.StepSfM: scan.StepSucceeded, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSucceeded,
+				scan.StepSfM: scan.StepSucceeded, scan.StepSparseMesh: scan.StepSkipped, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSucceeded,
 				scan.StepSplat: scan.StepFailed, scan.StepSOG: scan.StepSkipped,
 			},
 			wantAssets: []scan.AssetKind{scan.AssetSparsePLY, scan.AssetSceneJSON, scan.AssetMeshGLB},
@@ -659,7 +680,7 @@ func TestRunPartialSuccess(t *testing.T) {
 				r.fail["splat-transform"] = &cmdrun.ExitError{Command: "splat-transform", ExitCode: 2}
 			},
 			wantSteps: map[scan.StepName]scan.StepStatus{
-				scan.StepSfM: scan.StepSucceeded, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSucceeded,
+				scan.StepSfM: scan.StepSucceeded, scan.StepSparseMesh: scan.StepSkipped, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSucceeded,
 				scan.StepSplat: scan.StepSucceeded, scan.StepSOG: scan.StepFailed,
 			},
 			wantAssets: []scan.AssetKind{scan.AssetSparsePLY, scan.AssetSceneJSON, scan.AssetMeshGLB, scan.AssetGaussianPLY},
@@ -672,7 +693,7 @@ func TestRunPartialSuccess(t *testing.T) {
 				r.fail["opensplat"] = &cmdrun.ExitError{Command: "opensplat", ExitCode: 137}
 			},
 			wantSteps: map[scan.StepName]scan.StepStatus{
-				scan.StepSfM: scan.StepSucceeded, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepFailed,
+				scan.StepSfM: scan.StepSucceeded, scan.StepSparseMesh: scan.StepSkipped, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepFailed,
 				scan.StepSplat: scan.StepFailed, scan.StepSOG: scan.StepSkipped,
 			},
 			wantAssets: []scan.AssetKind{scan.AssetSparsePLY, scan.AssetSceneJSON},
@@ -771,7 +792,7 @@ func TestRunDisabledBranches(t *testing.T) {
 		}
 	}
 	wantSteps(t, rep, map[scan.StepName]scan.StepStatus{
-		scan.StepSfM: scan.StepSucceeded, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSucceeded,
+		scan.StepSfM: scan.StepSucceeded, scan.StepSparseMesh: scan.StepSkipped, scan.StepMVS: scan.StepSkipped, scan.StepMesh: scan.StepSucceeded,
 		scan.StepSplat: scan.StepSkipped, scan.StepSOG: scan.StepSkipped,
 	})
 	if got := rep.outcome().Status; got != scan.StatusSucceeded {

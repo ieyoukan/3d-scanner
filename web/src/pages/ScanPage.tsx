@@ -67,7 +67,7 @@ function Actions({ scan, splatEnabled, onChanged }: { scan: Scan; splatEnabled: 
 
   const has = (kind: string) => scan.assets.some((a) => a.kind === kind);
   // 3Dとして見られるもの（メッシュか 3DGS）があるか。
-  const viewable = has('mesh_glb') || has('gaussian_sog') || has('gaussian_ply');
+  const viewable = has('mesh_glb') || has('sparse_mesh_glb') || has('gaussian_sog') || has('gaussian_ply');
   // それらは無いが、SfM の点群だけはある（両方の分岐が失敗した場合）。
   const pointsOnly = !viewable && has('sparse_ply');
   const active = !isTerminal(scan.status);
@@ -115,7 +115,7 @@ function Actions({ scan, splatEnabled, onChanged }: { scan: Scan; splatEnabled: 
   };
 
   return (
-    <footer className="pad-safe-b sticky bottom-0 space-y-2.5 border-t border-line bg-panel px-4 pt-3">
+    <footer className={`pad-safe-b space-y-2.5 border-t border-line bg-panel px-4 pt-3 ${active ? 'sticky bottom-0' : ''}`}>
       {error && <p className="text-sm text-bad">{error}</p>}
 
       {active && (

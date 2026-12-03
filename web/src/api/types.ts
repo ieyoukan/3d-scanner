@@ -13,12 +13,21 @@ export type ScanStatus =
   | 'expired'; // 保存期限が過ぎて削除済み
 
 /** 復元パイプラインの1段階。 */
-export type StepName = 'sfm' | 'mvs' | 'mesh' | 'splat' | 'sog';
+export type StepName = 'sfm' | 'sparse_mesh' | 'mvs' | 'mesh' | 'splat' | 'sog';
 
 export type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
 
 /** 配信される成果物の種類。 */
-export type AssetKind = 'sparse_ply' | 'scene_json' | 'mesh_glb' | 'gaussian_ply' | 'gaussian_sog';
+export type AssetKind = 'sparse_ply' | 'dense_ply' | 'scene_json' | 'mesh_glb' | 'sparse_mesh_glb' | 'gaussian_ply' | 'gaussian_sog';
+
+export interface FrameUsage {
+  index: number;
+  previewUrl: string;
+  /** 採用されたSfMモデルへの登録。null は未確定。 */
+  registered: boolean | null;
+  /** この写真を基準にした奥行き画像の有無。記録が無ければ null。 */
+  depthMap: boolean | null;
+}
 
 export interface ApiErrorDetail {
   /** 画面側が分岐に使う識別子（例: too_few_images）。 */

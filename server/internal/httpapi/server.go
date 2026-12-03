@@ -128,6 +128,8 @@ func (s *Server) Handler() http.Handler {
 	// 名前と一致するときだけ受け付け、ファイルの場所を決めるのには使わない。
 	mux.Handle("GET /api/scans/{id}/assets/{kind}/{name}", s.protect(s.handleGetAsset))
 	mux.Handle("GET /api/scans/{id}/thumbnail", s.protect(s.handleGetThumbnail))
+	mux.Handle("GET /api/scans/{id}/frames", s.protect(s.handleListFrames))
+	mux.Handle("GET /api/scans/{id}/frames/{name}", s.protect(s.handleFramePreview))
 	mux.Handle("POST /api/scans/{id}/localize", s.protect(s.handleLocalize))
 	mux.Handle("POST /api/scans/{id}/resume", s.protect(s.handleResumeScan))
 	mux.Handle("POST /api/scans/{id}/splat", s.protect(s.handleMakeSplat))

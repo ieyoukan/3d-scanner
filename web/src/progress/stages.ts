@@ -1,9 +1,4 @@
-// サーバーが返すステップ（sfm / mvs / mesh / splat / sog）を、画面に出す4つの段階にまとめる。
-//
-//   ① SfM          … sfm
-//   ② MVS・メッシュ … mvs + mesh
-//   ③ 3DGS         … splat + sog
-//   ④ 完成          … スキャン全体の状態
+// カメラ位置・疎なメッシュ・密な点群・密なメッシュをそれぞれの段階として表示する。
 //
 // ここは「データ → 表示用のデータ」の変換だけを行う純粋な関数にしてある。
 // React にも通信にも依存しないので、単体テストで全パターンを確かめられる（stages.test.ts）。
@@ -23,7 +18,7 @@ export interface StepView extends Step {
 }
 
 export interface StageView {
-  key: 'sfm' | 'mesh' | 'splat' | 'done';
+  key: 'sfm' | 'sparse_mesh' | 'mvs' | 'mesh' | 'splat' | 'done';
   title: string;
   status: StageStatus;
   steps: StepView[];
@@ -35,13 +30,17 @@ const stepText: Record<StepName, { label: string; explanation: string }> = {
     explanation:
       '写真どうしで同じ点を探し、それぞれの写真を撮った位置と向き、まばらな3D点（疎な点群）を求めます。以降のすべての処理の土台です。',
   },
+  sparse_mesh: {
+    label: '疎な点群からメッシュを作る',
+    explanation: 'SfMで得たまばらな点に面を張り、写真を貼ったメッシュです。',
+  },
   mvs: {
     label: '密な復元（MVS）',
-    explanation: '画素ごとに奥行きを求めて、びっしり詰まった点群を作ります。NVIDIA の GPU が必要な処理です。',
+    explanation: '位置を推定できた写真を入力にして、複数の視点から奥行きを求めます。',
   },
   mesh: {
-    label: 'メッシュ化とテクスチャ',
-    explanation: '点群に面（三角形）を張り、写真から切り出した画像を貼り付けて、GLB ファイルにします。',
+    label: '密な点群からメッシュを作る',
+    explanation: 'MVSで得た点に面を張り、写真から切り出した画像を貼ってGLBにします。',
   },
   splat: {
     label: '3D Gaussian Splatting の学習',
@@ -102,16 +101,33 @@ export function buildStages(scan: Scan): StageView[] {
   const sfm = view(scan, 'sfm');
   const mvs = view(scan, 'mvs');
   const mesh = view(scan, 'mesh');
+  const direct = isDirectMesh(scan);
+  const sparse = direct
+    ? { ...mesh, ...stepText.sparse_mesh }
+    : view(scan, 'sparse_mesh');
+  if (!direct && !scan.steps.some((step) => step.name === 'sparse_mesh') &&
+      scan.status !== 'queued' && scan.status !== 'running') {
+    sparse.status = 'skipped';
+    sparse.message = 'このスキャンには疎な点群から作ったメッシュがありません。';
+  }
   const splat = view(scan, 'splat');
   const sog = view(scan, 'sog');
   return [
     { key: 'sfm', title: 'SfM', status: sfm.status, steps: [sfm] },
-    // メッシュ段階: 成果物（GLB）を作るのは mesh。mvs はその前処理。
-    { key: 'mesh', title: 'MVS・メッシュ', status: combine(mesh, mvs), steps: [mvs, mesh] },
+    { key: 'sparse_mesh', title: '疎なメッシュ', status: sparse.status, steps: [sparse] },
+    { key: 'mvs', title: '密な点群（MVS）', status: mvs.status, steps: [mvs] },
+    { key: 'mesh', title: '密なメッシュ', status: direct ? 'skipped' : mesh.status, steps: direct ? [] : [mesh] },
     // 3DGS 段階: 成果物（PLY）を作るのは splat。sog はその後処理。
     { key: 'splat', title: '3DGS', status: combine(splat, sog), steps: [splat, sog] },
     { key: 'done', title: '完成', status: overall(scan.status), steps: [] },
   ];
+}
+
+/** 以前のスキャンや、MVSなしの構成で mesh_glb に保存した疎なメッシュ。 */
+export function isDirectMesh(scan: Scan): boolean {
+  const mvs = scan.steps.find((s) => s.name === 'mvs');
+  const mesh = scan.steps.find((s) => s.name === 'mesh');
+  return mvs?.status === 'skipped' && mesh !== undefined && mesh.status !== 'skipped';
 }
 
 export interface Headline {
@@ -135,7 +151,9 @@ export function headline(scan: Scan): Headline {
       const current = scan.steps.find((s) => s.status === 'running');
       return {
         title: '処理しています',
-        detail: current ? `いま: ${stepText[current.name].label}` : '次の処理を準備しています。',
+        detail: current
+          ? `いま: ${stepText[current.name === 'mesh' && isDirectMesh(scan) ? 'sparse_mesh' : current.name].label}`
+          : '次の処理を準備しています。',
         tone: 'active',
       };
     }
