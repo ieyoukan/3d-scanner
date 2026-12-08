@@ -1,12 +1,13 @@
-# コンテナイメージをビルドし、GHCR（GitHub Container Registry）に公開する。役割ごとに 3 つのイメージがある:
+# コンテナイメージをビルドし、GHCR（GitHub Container Registry）に公開する:
 #
 #   ghcr.io/<owner>/3d-scanner-web     画面（nginx）
 #   ghcr.io/<owner>/3d-scanner-api     API（Go、distroless）
 #   ghcr.io/<owner>/3d-scanner-worker  ワーカー（Go と COLMAP・OpenMVS・OpenSplat 等）
+#   ghcr.io/<owner>/3d-scanner-worker-cuda  GTX 1060 用の CUDA ワーカー
 #
 #   main への push   → 中身が変わったイメージだけをビルドして push（latest と sha-<コミット> のタグ）
-#   Pull Request     → 3 つともビルドだけ（Dockerfile が壊れていないかの確認。push はしない）
-#   手動実行         → 3 つともビルドして push
+#   Pull Request     → ビルドで確認（push はしない）
+#   手動実行         → 全イメージをビルドして push
 #
 # なぜ「変わったものだけ」なのか: 本番は Argo CD Image Updater がイメージごとに最新の sha- タグへ更新する。
 # 中身が同じでもタグが新しくなれば Pod が入れ替わるので、画面だけ直したときに worker まで入れ替わり、
@@ -46,7 +47,7 @@ concurrency:
 
 jobs:
   build:
-    name: ビルド ${{ matrix.target }}（linux/amd64）
+    name: ビルド ${{ matrix.target }}${{ matrix.variant == 'cuda' && '-cuda' || '' }}（linux/amd64）
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
@@ -59,6 +60,9 @@ jobs:
           - target: api
             paths: '^(server/|deploy/docker/Dockerfile$|\.dockerignore$)'
           - target: worker
+            paths: '^(server/|deploy/docker/Dockerfile$|\.dockerignore$)'
+          - target: worker
+            variant: cuda
             paths: '^(server/|deploy/docker/Dockerfile$|\.dockerignore$)'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +91,12 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.changed.outputs.build == 'true'
 
+      - name: CUDA のビルド用に空き容量を確保
+        if: steps.changed.outputs.build == 'true' && matrix.variant == 'cuda'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h /
+
       - name: GHCR にログイン
         # Pull Request では push しないのでログインも不要（fork からの PR に権限を渡さない）。
         if: steps.changed.outputs.build == 'true' && github.event_name != 'pull_request'
@@ -102,7 +112,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository }}-${{ matrix.target }}
+          images: ghcr.io/${{ github.repository }}-${{ matrix.target }}${{ matrix.variant == 'cuda' && '-cuda' || '' }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             # コミットごとに一意なタグ。Helm の <役割>.image.tag にこれを指定すると、配備する版を固定できる。
@@ -116,6 +126,7 @@ jobs:
           context: .
           file: deploy/docker/Dockerfile
           target: ${{ matrix.target }}
+          build-args: WORKER_VARIANT=${{ matrix.variant || 'cpu' }}
           # 配備先のクラスタは amd64（Proxmox 上の VM）。
           platforms: linux/amd64
           push: ${{ github.event_name != 'pull_request' }}
@@ -123,5 +134,5 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # mode=max: 最終イメージに含まれない途中の層（COLMAP のビルド結果など）もキャッシュする。
           # scope を役割ごとに分け、互いのキャッシュを上書きしないようにする。
-          cache-from: type=gha,scope=${{ matrix.target }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+          cache-from: type=gha,scope=${{ matrix.target }}${{ matrix.variant == 'cuda' && '-cuda' || '' }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}${{ matrix.variant == 'cuda' && '-cuda' || '' }},ignore-error=true

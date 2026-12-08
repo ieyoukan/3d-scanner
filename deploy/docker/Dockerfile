@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# 3D Scanner のコンテナイメージ（CPU 専用）。役割ごとに 3 つのイメージに分ける（--target で選ぶ）:
+# 3D Scanner のコンテナイメージ。役割ごとに分ける（--target で選ぶ）:
 #
 #   web     画面（Vite でビルドした静的ファイル）を nginx で配る。数十 MB。画面だけ直したときはこれだけ作り直す
 #   api     Go の API（受付・状態・成果物の配信）。OS の道具を含まない distroless の上に Go の単一バイナリだけ
@@ -33,13 +33,14 @@
 #     ディストリはリリース時の版で固定する）、どのディストリの版も CUDA なしでビルドされている（COLMAP 公式の手順に記載）。
 #     Homebrew は最新版（4.2.1）を追いかけるが、macOS 向けなのでコンテナには使えない。
 #
-# なぜ CUDA を入れないのか: 配備先のクラスタに GPU が無い。GPU を足したときは CUDA 入りの worker を別に作る。
+# worker は既定で CPU 用。WORKER_VARIANT=cuda で GTX 1060（Compute Capability 6.1）用に作る。
 
 ARG DEBIAN_VERSION=trixie
 ARG NODE_VERSION=26
 ARG GO_VERSION=1.27
 ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:stable-alpine
 ARG DISTROLESS_IMAGE=gcr.io/distroless/static-debian13:nonroot
+ARG WORKER_VARIANT=cpu
 
 # ----------------------------------------------------------------------------
 # C++ ビルド用の共通ベース
@@ -64,15 +65,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # 並列コンパイル数。COLMAP は1ファイルあたり 1〜2GB のメモリを使うことがあるので、8GB の環境では 4 程度にする。
 ARG BUILD_JOBS=4
 
+FROM cpp-build-base AS cpp-build-cpu
+ENV COLMAP_CUDA=OFF OPENSPLAT_GPU=CPU
+
+FROM cpp-build-base AS cpp-build-cuda
+# Debian 13 の CUDA 12.4 は Pascal 対応。nvcc のホストコンパイラには GCC 13 を使う。
+RUN sed -i 's/^Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends nvidia-cuda-toolkit g++-13 curl \
+    && rm -rf /var/lib/apt/lists/*
+ENV COLMAP_CUDA=ON OPENSPLAT_GPU=CUDA CUDAHOSTCXX=/usr/bin/g++-13 \
+    LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/stubs
+
 # ----------------------------------------------------------------------------
 # COLMAP
 # ----------------------------------------------------------------------------
-FROM cpp-build-base AS colmap-build
+FROM cpp-build-${WORKER_VARIANT} AS colmap-build
 ARG COLMAP_VERSION=4.2.1
 ARG BUILD_JOBS
 RUN git clone --depth 1 --branch ${COLMAP_VERSION} https://github.com/colmap/colmap.git /src/colmap
 # 主なオプションの意図:
-#   CUDA_ENABLED=OFF     GPU なし。
+#   CUDA_ENABLED         CUDA 版では画面のない環境でも SIFT・PatchMatch に GPU を使える。
 #   GUI_ENABLED=OFF      Qt 不要。
 #   ONNX_ENABLED=OFF     学習ベースの特徴量（ALIKED 等）を使わないので onnxruntime を入れない。
 #   LSD_ENABLED=OFF      LSD（線分検出）は AGPL。使わないので外し、COLMAP 本体を BSD のまま保つ。
@@ -81,7 +94,8 @@ RUN git clone --depth 1 --branch ${COLMAP_VERSION} https://github.com/colmap/col
 RUN cmake -S /src/colmap -B /src/colmap/build -GNinja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/opt/colmap \
-        -DCUDA_ENABLED=OFF \
+        -DCUDA_ENABLED="${COLMAP_CUDA}" \
+        -DCMAKE_CUDA_ARCHITECTURES=61 \
         -DGUI_ENABLED=OFF \
         -DONNX_ENABLED=OFF \
         -DLSD_ENABLED=OFF \
@@ -90,6 +104,7 @@ RUN cmake -S /src/colmap -B /src/colmap/build -GNinja \
         -DTESTS_ENABLED=OFF \
         -DCCACHE_ENABLED=OFF \
     && ninja -C /src/colmap/build -j ${BUILD_JOBS} install \
+    && if [ "${COLMAP_CUDA}" = ON ]; then /opt/colmap/bin/colmap version | grep -F 'with CUDA'; fi \
     && strip /opt/colmap/bin/colmap \
     && rm -rf /opt/colmap/include /opt/colmap/lib /src/colmap/build
 
@@ -123,25 +138,38 @@ RUN grep -rl "cv::IMWRITE_JPEGXL_QUALITY" /src/openMVS | xargs -r sed -i 's/cv::
 # ----------------------------------------------------------------------------
 # OpenSplat
 # ----------------------------------------------------------------------------
-FROM cpp-build-base AS opensplat-build
+FROM cpp-build-${WORKER_VARIANT} AS opensplat-build
 ARG OPENSPLAT_VERSION=v1.2.2
 ARG TORCH_VERSION=2.13.0
+ARG TORCH_CUDA_VERSION=2.6.0
 ARG BUILD_JOBS
 # libtorch は「CPU 版の Python wheel」の中身（lib / include / cmake 設定）だけを使う（arm64 向けの公式 zip が無いため）。
 # --python-version: libtorch の .so は Python の版に依らないが、wheel は Python の版ごとに分かれている。
 #   OS の Python に合う wheel が無いことがあるので、wheel が確実にある版を指定する。
-RUN pip download --no-deps --only-binary=:all: --python-version 3.12 --dest /tmp/whl \
+RUN if [ "${OPENSPLAT_GPU}" = CUDA ]; then \
+        curl --fail --location --retry 3 -o /tmp/libtorch.zip \
+            "https://download.pytorch.org/libtorch/cu124/libtorch-cxx11-abi-shared-with-deps-${TORCH_CUDA_VERSION}%2Bcu124.zip" \
+        && unzip -q /tmp/libtorch.zip 'libtorch/lib/*' 'libtorch/include/*' 'libtorch/share/*' -d /opt/pytorch \
+        && mv /opt/pytorch/libtorch /opt/pytorch/torch \
+        && rm /tmp/libtorch.zip \
+        && cuobjdump --list-elf /opt/pytorch/torch/lib/libtorch_cuda.so > /tmp/torch-archs \
+        && grep -m1 -E 'sm_6[01]' /tmp/torch-archs && rm /tmp/torch-archs; \
+    else \
+        pip download --no-deps --only-binary=:all: --python-version 3.12 --dest /tmp/whl \
         --index-url https://download.pytorch.org/whl/cpu "torch==${TORCH_VERSION}" \
-    && mkdir -p /opt/pytorch \
-    && { unzip -q -o /tmp/whl/torch-*.whl 'torch/lib/*' 'torch/include/*' 'torch/share/*' 'torch.libs/*' -d /opt/pytorch \
-         || [ $? -eq 11 ]; } \
-    && rm -rf /tmp/whl \
+        && mkdir -p /opt/pytorch \
+        && { unzip -q -o /tmp/whl/torch-*.whl 'torch/lib/*' 'torch/include/*' 'torch/share/*' 'torch.libs/*' -d /opt/pytorch \
+             || [ $? -eq 11 ]; } \
+        && rm -rf /tmp/whl; \
+    fi \
     && test -f /opt/pytorch/torch/share/cmake/Torch/TorchConfig.cmake
 RUN git clone --depth 1 --branch ${OPENSPLAT_VERSION} https://github.com/WebODM/OpenSplat.git /src/opensplat
 RUN cmake -S /src/opensplat -B /src/opensplat/build -GNinja \
         -DCMAKE_BUILD_TYPE=Release \
-        -DGPU_RUNTIME=CPU \
+        -DGPU_RUNTIME="${OPENSPLAT_GPU}" \
+        -DCMAKE_CUDA_ARCHITECTURES=61 \
         -DCMAKE_PREFIX_PATH=/opt/pytorch/torch \
+    && if [ "${OPENSPLAT_GPU}" = CUDA ]; then grep -q 'rasterizer/gsplat/forward.cu' /src/opensplat/build/build.ninja; fi \
     && ninja -C /src/opensplat/build -j ${BUILD_JOBS} opensplat \
     && mkdir -p /opt/opensplat/bin \
     && cp /src/opensplat/build/opensplat /opt/opensplat/bin/opensplat \
@@ -189,7 +217,7 @@ RUN python3 -m venv /opt/vpsd \
 # （libopencv-core410 など）を手で列挙すると、OS の版を上げるたびに名前が変わって壊れる。
 # そこで、開発パッケージの入った環境で ldd を使い、各実行ファイルが読み込む .so がどのパッケージのものかを
 # dpkg -S で引いて一覧にする。
-FROM cpp-build-base AS worker-libs
+FROM cpp-build-${WORKER_VARIANT} AS worker-libs
 COPY --from=colmap-build /opt/colmap/bin/colmap /check/colmap
 COPY --from=openmvs-build /opt/openmvs/run/ /check/
 COPY --from=opensplat-build /opt/opensplat/bin/opensplat /check/opensplat
@@ -254,7 +282,14 @@ ENTRYPOINT ["/app/scanner-server"]
 # ============================================================================
 # 最終イメージ: worker
 # ============================================================================
-FROM debian:${DEBIAN_VERSION}-slim AS worker
+FROM debian:${DEBIAN_VERSION}-slim AS worker-runtime-cpu
+
+FROM worker-runtime-cpu AS worker-runtime-cuda
+RUN sed -i 's/^Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
+FROM worker-runtime-${WORKER_VARIANT} AS worker
+ARG WORKER_VARIANT
 ENV DEBIAN_FRONTEND=noninteractive
 COPY --from=worker-libs /worker-packages.txt /tmp/worker-packages.txt
 RUN apt-get update \
@@ -278,11 +313,14 @@ RUN set -eu; \
     ln -s "/usr/local/lib/node_modules/@playcanvas/splat-transform/${bin_rel}" /usr/local/bin/splat-transform; \
     chmod +x "/usr/local/lib/node_modules/@playcanvas/splat-transform/${bin_rel}"; \
     for b in /usr/local/bin/colmap /usr/local/bin/opensplat /usr/local/bin/gltfpack /usr/local/bin/node /usr/local/bin/OpenMVS/*; do \
-        if ldd "$b" | grep -q "not found"; then \
-            echo "共有ライブラリが不足しています: $b"; ldd "$b" | grep "not found"; exit 1; \
+        missing="$(ldd "$b" | awk -v variant="${WORKER_VARIANT}" '/not found/ && !(variant == "cuda" && $1 == "libcuda.so.1")')"; \
+        if [ -n "$missing" ]; then \
+            echo "共有ライブラリが不足しています: $b"; echo "$missing"; exit 1; \
         fi; \
     done; \
-    colmap help >/dev/null; opensplat --version; splat-transform --version; \
+    colmap help >/dev/null; \
+    if [ "${WORKER_VARIANT}" = cpu ]; then opensplat --version; fi; \
+    splat-transform --version; \
     /opt/vpsd/bin/python -c "import pycolmap, numpy, PIL"; \
     /usr/local/bin/OpenMVS/DensifyPointCloud --help >/dev/null 2>&1 || true
 RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin scanner \

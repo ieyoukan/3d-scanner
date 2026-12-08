@@ -187,6 +187,8 @@ config:
       seamLeveling: false
     # -- 特徴抽出・歪み補正時の画像の長辺の上限（画素）。大きいほど精密で遅い。
     colmapMaxImageSize: 1600
+    # -- CUDA 対応 COLMAP で SIFT の特徴抽出と照合に GPU を使う。
+    colmapUseGPU: false
     # -- 外部CLIが使うスレッド数。resources.limits.cpu と同じ値にする。
     # 0 は「CLI の既定（ノードの全コア）」。CPU 制限付きのコンテナで全コアぶんのスレッドを
     # 立てると、奪い合いでかえって遅くなる。
@@ -234,6 +236,12 @@ gpu:
   # -- デバイスプラグインが公開するリソース名。NVIDIA: nvidia.com/gpu / Intel: gpu.intel.com/i915
   resourceName: nvidia.com/gpu
   count: 1
+  # -- k3s の NVIDIA ランタイムを明示する場合は nvidia を指定。
+  runtimeClassName: ""
+  # -- GPU 有効時のワーカーイメージ。未指定時は worker.image を使う。
+  image:
+    repository: ""
+    tag: ""
 
 # ---------------------------------------------------------------------------
 # Pod の設定（resources・terminationGracePeriodSeconds は worker のもの）

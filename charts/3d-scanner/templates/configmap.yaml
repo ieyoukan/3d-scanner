@@ -45,6 +45,9 @@ data:
   OPENMVS_TEXTURE_SIZE: {{ .openmvs.textureSize | quote }}
   OPENMVS_SEAM_LEVELING: {{ .openmvs.seamLeveling | quote }}
   COLMAP_MAX_IMAGE_SIZE: {{ .colmapMaxImageSize | quote }}
+  {{- if .colmapUseGPU }}
+  COLMAP_USE_GPU: "true"
+  {{- end }}
   NUM_THREADS: {{ .numThreads | quote }}
   SPLAT_ITERATIONS: {{ .splatIterations | quote }}
   SPLAT_DOWNSCALE: {{ .splatDownscale | quote }}
