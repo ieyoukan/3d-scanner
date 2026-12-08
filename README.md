@@ -81,12 +81,13 @@ CPU での 3DGS の学習は数十分かかるので、既定では自動で作�
 向き（回転）は正確だった。
 5 枚以上・カメラが 5cm 以上動いた・合わせた後のずれが小さいときだけ使う（処理状況の SfM の説明に「実際の大きさが分かりました」と出る）。
 
-### GPU が無い環境での動作
+### CPU 版と CUDA 版
 
-既定のコンテナイメージは **CPU 専用**。配備先に NVIDIA の GPU が無いことを前提にしている。
+既定のワーカーイメージは CPU 専用。GTX 1060 用の `3d-scanner-worker-cuda` は CUDA 12.4 でビルドする。
 
-| 出力 | GPU なし（既定） | NVIDIA GPU あり（別イメージが必要。未検証） |
+| 出力 | CPU 版（既定） | GTX 1060 用の CUDA 版 |
 | --- | --- | --- |
+| SfM | CPU で SIFT の特徴抽出と照合 | CUDA で SIFT の特徴抽出と照合 |
 | メッシュ | **OpenMVS** で密な復元（CPU。31 枚で数分） | COLMAP の密な復元（MVS）によるメッシュ |
 | 3DGS | CPU で学習（1 反復あたり約 1 秒。遅い） | GPU で学習 |
 
@@ -299,6 +300,8 @@ docker build -f deploy/docker/Dockerfile --target api    -t 3d-scanner-api:dev .
 docker build -f deploy/docker/Dockerfile --target worker -t 3d-scanner-worker:dev .
 ```
 
+GTX 1060 用のワーカーは `--platform linux/amd64 --build-arg WORKER_VARIANT=cuda` を付けてビルドする。
+
 | イメージ | 土台 | 中身 |
 | --- | --- | --- |
 | web | nginx（非 root、Alpine） | ビルド済みの画面 |
@@ -309,10 +312,15 @@ worker の実行に要る共有ライブラリは、ビルドした実行ファ�
 （OS の版を上げてもパッケージ名を手で直さずに済む）。CI は linux/amd64 でビルドする（worker は約 30 分）。
 linux/arm64（Apple Silicon の Mac など）でもビルドできる作りだが、メモリ 8GB の環境では COLMAP・OpenMVS・OpenSplat の
 コンパイルが同時に走ってメモリが足りなくなり、確認できていない（`--build-arg BUILD_JOBS=1` で並列数を下げる）。
-main に push すると、GitHub Actions が**中身の変わったイメージだけ**を `ghcr.io/ieyoukan/3d-scanner-{web,api,worker}` に
+main に push すると、GitHub Actions が**中身の変わったイメージだけ**を `ghcr.io/ieyoukan/3d-scanner-{web,api,worker,worker-cuda}` に
 公開する（タグは `latest` と `sha-<コミット>`）。画面だけを直したときに worker が入れ替わらない（処理中のジョブが止まらない）ため。
 
 ## Kubernetes への配備（Helm）
+
+CUDA 版を使うには、ノードで NVIDIA のドライバーとコンテナランタイムを使えるようにし、Device Plugin が
+`nvidia.com/gpu` を公開してからワーカーを切り替える。Helm で `gpu.enabled=true`、`gpu.image.repository`、
+`gpu.image.tag` を指定する。k3s で NVIDIA ランタイムを使う場合は `gpu.runtimeClassName=nvidia` も指定する。
+`config.pipeline.colmapUseGPU=true` で SIFT に GPU を使い、`config.pipeline.splatForceCPU=false` で OpenSplat の CUDA 学習を有効にする。
 
 ```bash
 # 構文と出力の確認（イメージのタグは必須。無いと描画を止める）
