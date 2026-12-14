@@ -164,7 +164,10 @@ RUN if [ "${OPENSPLAT_GPU}" = CUDA ]; then \
     fi \
     && test -f /opt/pytorch/torch/share/cmake/Torch/TorchConfig.cmake
 RUN git clone --depth 1 --branch ${OPENSPLAT_VERSION} https://github.com/WebODM/OpenSplat.git /src/opensplat
-RUN cmake -S /src/opensplat -B /src/opensplat/build -GNinja \
+# nvcc が GCC 13 のライブラリディレクトリを加えるため、C++ 本体のコンパイラが使う libstdc++ を先に探す。
+# Debian の OpenCV は GCC 14 の CXXABI_1.3.15 を要求する。
+RUN LDFLAGS="-L$(dirname "$(c++ -print-file-name=libstdc++.so)")" \
+    cmake -S /src/opensplat -B /src/opensplat/build -GNinja \
         -DCMAKE_BUILD_TYPE=Release \
         -DGPU_RUNTIME="${OPENSPLAT_GPU}" \
         -DCMAKE_CUDA_ARCHITECTURES=61 \
