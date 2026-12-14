@@ -179,11 +179,15 @@ RUN if [ "${OPENSPLAT_GPU}" = CUDA ]; then \
     fi \
     && test -f /opt/pytorch/torch/share/cmake/Torch/TorchConfig.cmake
 RUN git clone --depth 1 --branch ${OPENSPLAT_VERSION} https://github.com/WebODM/OpenSplat.git /src/opensplat
-RUN cmake -S /src/opensplat -B /src/opensplat/build -GNinja \
+# CUDA 版: libtorch の CMake（Caffe2/public/cuda.cmake）は、NVTX3 のヘッダーを使う側のソースの third_party で探し、
+# 見つからないと CUDA 12.9 にはもう無い旧 nvToolsExt に頼って止まる。CUDA の redist の nvtx3（cuda_nvtx）を直接渡す。
+RUN nvtx="$([ "${OPENSPLAT_GPU}" = CUDA ] && echo -Dnvtx3_dir=/usr/local/cuda/include || true)" \
+    && cmake -S /src/opensplat -B /src/opensplat/build -GNinja \
         -DCMAKE_BUILD_TYPE=Release \
         -DGPU_RUNTIME="${OPENSPLAT_GPU}" \
         -DCMAKE_CUDA_ARCHITECTURES=61 \
         -DCMAKE_PREFIX_PATH=/opt/pytorch/torch \
+        ${nvtx} \
     && if [ "${OPENSPLAT_GPU}" = CUDA ]; then grep -q 'rasterizer/gsplat/forward.cu' /src/opensplat/build/build.ninja; fi \
     && ninja -C /src/opensplat/build -j ${BUILD_JOBS} opensplat \
     && mkdir -p /opt/opensplat/bin \
