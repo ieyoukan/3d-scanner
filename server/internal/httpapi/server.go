@@ -50,6 +50,8 @@ type PipelineInfo struct {
 	SplatManual   bool   `json:"splatManual"`
 	ColmapVersion string `json:"colmapVersion"`
 	ColmapGPU     bool   `json:"colmapGpu"`
+	// GPU は、GPU を使う設定のときにワーカーが見つけた GPU（名前, ドライバーの版）。使わない設定なら空。
+	GPU string `json:"gpu,omitempty"`
 }
 
 // Server は HTTP ハンドラ群と、その依存先をまとめたもの。

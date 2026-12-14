@@ -74,6 +74,9 @@ type Capabilities struct {
 	ColmapGPU bool
 	// OpenMVS は OpenMVS の実行ファイル（OPENMVS_DIR）がそろっているか。
 	OpenMVS bool
+	// GPU は、GPU を使う設定のときに見つけた GPU（"NVIDIA GeForce GTX 1060 6GB, 580.196.07" のような
+	// 名前とドライバーの版）。GPU を使わない設定なら調べず、空のまま。
+	GPU string
 }
 
 // openMVSTools はこのアプリが使う OpenMVS の実行ファイル。
@@ -150,8 +153,9 @@ func New(cfg config.Pipeline, run cmdrun.Runner, caps Capabilities, log *slog.Lo
 
 // MeshKind は、メッシュ分岐をどの方法で作るかを返す。
 //
-//   - auto:    COLMAP が GPU 対応なら dense、そうでなく OpenMVS があれば openmvs、どちらも無ければ sparse。
-//     （この OpenMVS は CUDA なしでビルドしているので、GPU があれば COLMAP の方が速い）
+//   - auto:    OpenMVS があれば openmvs、なければ COLMAP が GPU 対応なら dense、どちらも無ければ sparse。
+//     OpenMVS はテクスチャを貼り、背景を切り詰める。CUDA 版のイメージでは OpenMVS も奥行きの推定に GPU を使うので、
+//     GPU があっても OpenMVS を選ぶ（イメージを CUDA 版に替えただけで、メッシュの作り方が変わらないように）。
 //   - dense:   常に dense（GPU が無ければ patch_match_stereo が失敗し、その失敗がそのまま画面に出る）。
 //   - openmvs: 常に openmvs。
 //   - sparse:  常に sparse。
@@ -165,10 +169,10 @@ func (p *Pipeline) MeshKind() MeshKind {
 		return MeshKindSparse
 	}
 	switch {
-	case p.caps.ColmapGPU:
-		return MeshKindDense
 	case p.caps.OpenMVS:
 		return MeshKindOpenMVS
+	case p.caps.ColmapGPU:
+		return MeshKindDense
 	}
 	return MeshKindSparse
 }
@@ -298,7 +302,8 @@ func (p *Pipeline) runSfM(ctx context.Context, job Job, rep Reporter) (string, e
 	//     スマホの写真には十分で、OpenSplat も対応している。
 	//   single_camera: 全写真の寸法が同じなら「同じカメラ・同じズーム」とみなして f,cx,cy,k を共有する。
 	//     推定する未知数が減って安定する。寸法が混ざっていたら別々のカメラとして推定する。
-	//   use_gpu 0: GPU 版 SIFT は OpenGL の画面を必要とするので、サーバーでは CPU 版を使う。
+	//   use_gpu: COLMAP_USE_GPU のとき CUDA 版の SIFT を使う（CUDA つきの COLMAP は画面〔OpenGL〕なしで動く）。
+	//     CPU 版の COLMAP で true にすると起動を止める（cmd/server の checkGPU）。
 	args := []string{"feature_extractor",
 		"--database_path", ws.DatabasePath(),
 		"--image_path", ws.ImagesDir(),

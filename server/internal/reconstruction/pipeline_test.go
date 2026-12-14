@@ -515,14 +515,16 @@ func TestOpenMVSFailureKeepsSparseMesh(t *testing.T) {
 	}
 }
 
-// TestMeshKindAuto: auto は GPU があれば COLMAP、無ければ OpenMVS、どちらも無ければ簡易メッシュ。
+// TestMeshKindAuto: auto は OpenMVS があれば OpenMVS（GPU があっても）、無ければ GPU 対応の COLMAP、
+// どちらも無ければ簡易メッシュ。
 func TestMeshKindAuto(t *testing.T) {
 	cfg := testPipelineConfig()
 	for _, c := range []struct {
 		caps Capabilities
 		want MeshKind
 	}{
-		{Capabilities{ColmapGPU: true, OpenMVS: true}, MeshKindDense},
+		{Capabilities{ColmapGPU: true, OpenMVS: true}, MeshKindOpenMVS},
+		{Capabilities{ColmapGPU: true}, MeshKindDense},
 		{Capabilities{OpenMVS: true}, MeshKindOpenMVS},
 		{Capabilities{}, MeshKindSparse},
 	} {

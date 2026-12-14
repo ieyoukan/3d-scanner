@@ -112,7 +112,7 @@ type Jobs struct {
 type MeshMode string
 
 const (
-	// MeshModeAuto: COLMAP が CUDA 対応なら dense、そうでなければ sparse。
+	// MeshModeAuto: OpenMVS があれば openmvs、なければ COLMAP が CUDA 対応なら dense、どちらもなければ sparse。
 	MeshModeAuto MeshMode = "auto"
 	// MeshModeDense: patch_match_stereo → stereo_fusion → poisson_mesher（CUDA 必須）。
 	MeshModeDense MeshMode = "dense"
