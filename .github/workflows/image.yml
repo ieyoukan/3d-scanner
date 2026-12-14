@@ -5,13 +5,18 @@
 #   ghcr.io/<owner>/3d-scanner-worker  ワーカー（Go と COLMAP・OpenMVS・OpenSplat 等）
 #   ghcr.io/<owner>/3d-scanner-worker-cuda  GTX 1060 用の CUDA ワーカー
 #
-#   main への push   → 中身が変わったイメージだけをビルドして push（latest と sha-<コミット> のタグ）
+#   main への push   → 公開済みの latest から中身が変わったイメージだけをビルドして push（latest と sha-<コミット> のタグ）
 #   Pull Request     → ビルドで確認（push はしない）
 #   手動実行         → 全イメージをビルドして push
 #
 # なぜ「変わったものだけ」なのか: 本番は Argo CD Image Updater がイメージごとに最新の sha- タグへ更新する。
 # 中身が同じでもタグが新しくなれば Pod が入れ替わるので、画面だけ直したときに worker まで入れ替わり、
 # 処理中の 3D 生成が止まってしまう。
+#
+# 「変わったか」の起点は、直前の push ではなく、公開済みの latest が作られたコミット（OCI のラベル
+# org.opencontainers.image.revision）。直前の push を起点にすると、ビルドに失敗したり取り消されたりして
+# 作られなかったイメージが、そのイメージに関わるファイルがまた変わるまで作られないまま残る
+# （2026-12 に worker-cuda が 2 回失敗し、そのあとは作られなかった）。起点を公開済みの版にすれば、次の push で必ず追いつく。
 #
 # worker の初回は COLMAP・OpenMVS・OpenSplat のコンパイルに 1 時間以上かかる。2 回目以降は、変わっていない層を
 # キャッシュ（GitHub Actions のキャッシュ）から再利用するので短くなる。
@@ -63,29 +68,53 @@ jobs:
             paths: '^(server/|deploy/docker/Dockerfile$|\.dockerignore$)'
           - target: worker
             variant: cuda
-            paths: '^(server/|deploy/docker/Dockerfile$|\.dockerignore$)'
+            paths: '^(server/|deploy/docker/(Dockerfile|install-cuda\.sh)$|\.dockerignore$)'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # push の前後のコミットを比べるため、少し深く取る。
           fetch-depth: 50
 
+      - name: GHCR にログイン
+        # Pull Request では push しないのでログインも不要（fork からの PR に権限を渡さない）。
+        # push では、公開済みのイメージのラベルを読むために、変更の判定より先にログインする。
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          # GITHUB_TOKEN は実行のたびに GitHub が発行する一時的なトークン。自分で秘密を登録する必要が無い。
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: このイメージに関わる変更があるか
         id: changed
         env:
-          BEFORE: ${{ github.event.before }}
+          IMAGE: ghcr.io/${{ github.repository }}-${{ matrix.target }}${{ matrix.variant == 'cuda' && '-cuda' || '' }}
           PATHS: ${{ matrix.paths }}
         run: |
-          # push 以外（PR・手動）と、ワークフロー自体を変えたときは、必ずビルドする。
-          if [ "${{ github.event_name }}" != "push" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+          # push 以外（PR・手動）は、必ずビルドする。
+          if [ "${{ github.event_name }}" != "push" ]; then
             echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          files="$(git diff --name-only "$BEFORE" "$GITHUB_SHA")"
+          # 公開済みの latest が作られたコミット。イメージが index（attestation つき）なら linux/amd64 の設定を見る。
+          revision="$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{ json .Image }}' 2>/dev/null \
+            | jq -r 'if has("config") then . else .["linux/amd64"] end | .config.Labels["org.opencontainers.image.revision"] // empty' \
+            2>/dev/null || true)"
+          if [ -z "$revision" ]; then
+            echo "公開済みの $IMAGE:latest が無いか、作ったコミットが読めないので、ビルドします。"
+            echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! git cat-file -e "$revision^{commit}" 2>/dev/null && ! git fetch --quiet --depth=1 origin "$revision" 2>/dev/null; then
+            echo "公開済みの版（$revision）を取得できないので、ビルドします。"
+            echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files="$(git diff --name-only "$revision" "$GITHUB_SHA")"
           if echo "$files" | grep -qE "$PATHS|^\.github/workflows/image\.yml$"; then
+            echo "公開済みの版（$revision）から ${{ matrix.target }} に関わる変更があるので、ビルドします。"
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "${{ matrix.target }} に関わる変更が無いので、ビルドしません。"
+            echo "公開済みの版（$revision）から ${{ matrix.target }} に関わる変更が無いので、ビルドしません。"
           fi
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -96,16 +125,6 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           df -h /
-
-      - name: GHCR にログイン
-        # Pull Request では push しないのでログインも不要（fork からの PR に権限を渡さない）。
-        if: steps.changed.outputs.build == 'true' && github.event_name != 'pull_request'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          # GITHUB_TOKEN は実行のたびに GitHub が発行する一時的なトークン。自分で秘密を登録する必要が無い。
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: タグとラベルを決める
         if: steps.changed.outputs.build == 'true'
