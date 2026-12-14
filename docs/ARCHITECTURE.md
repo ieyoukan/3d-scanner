@@ -48,7 +48,8 @@
 | API / ジョブ | Go 標準ライブラリ（`net/http`、`database/sql`）＋ pgx | Go 1.27 |
 | DB | PostgreSQL | 17 |
 | SfM / メッシュ / テクスチャ | COLMAP（CPU 版・CUDA 版） | 4.2.1 |
-| 3DGS | OpenSplat（CPU 版は libtorch 2.13、CUDA 版は 2.6） | 1.2.2 |
+| 3DGS | OpenSplat（CPU 版は libtorch 2.13、CUDA 版は 2.6 cu124） | 1.2.2 |
+| GPU（CUDA 版だけ） | CUDA Toolkit（redist の部品）、NVIDIA ドライバー 580 系列 | 12.9 |
 | メッシュ変換 | gltfpack（meshoptimizer） | 1.3 |
 | Splat 変換 | `@playcanvas/splat-transform` | 3.11.2 |
 | 配備 | Docker、Helm、Argo CD | – |
@@ -56,13 +57,15 @@
 
 ### 環境の制約（実機で確認したこと）
 
-- monaka の Proxmox ホストに GTX 1060 6GB を搭載した。CUDA 版を配備するには、
-  `k3s-worker-1` に PCI パススルーし、Kubernetes に `nvidia.com/gpu` を登録する。
+- monaka の Proxmox ホストに GTX 1060 6GB を搭載し、`k3s-worker-1` にパススルーした（2026-12）。
+  Kubernetes には nvidia-device-plugin が `nvidia.com/gpu` を登録する。
+- **CUDA は 12.x まで、ドライバーは 580 系列まで。** CUDA 13 と、580 より後のドライバーは Pascal を扱わない。
 - **COLMAP の密な復元（`patch_match_stereo`）は CUDA（または AMD HIP）が必須。** 公式 FAQ にも
   「CUDA 対応 GPU が無ければ dense 再構成以外のすべてが使える」とある。
 - **OpenSplat の GPU 実行は CUDA / ROCm / Metal のみ。** Intel の内蔵 GPU は対象外。
 - 既定のイメージではメッシュに OpenMVS を使い、3DGS を CPU で学習する。
-  `worker-cuda` イメージは GTX 1060（Compute Capability 6.1）を対象にビルドする。
+  `worker-cuda` イメージは GTX 1060（Compute Capability 6.1）を対象にビルドし、SIFT・OpenMVS の奥行きの推定・
+  OpenSplat の学習に GPU を使う（設計は [gpu-worker.md](gpu-worker.md)）。
 
 ## 3. アーキテクチャ
 
@@ -94,8 +97,8 @@
                         /              \
                        v                v
               メッシュ分岐            3DGS 分岐
-        (GPU あり) MVS → Poisson      OpenSplat の学習
-        (GPU なし) OpenMVS               |
+        OpenMVS（既定。CUDA 版は GPU）  OpenSplat の学習
+        (meshMode: dense) MVS → Poisson  |
           （密な点群 → メッシュ →       |
             テクスチャ → gltfpack）      |
         (どちらも無し) Delaunay（疎）      |
