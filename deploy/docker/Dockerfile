@@ -13,12 +13,12 @@
 # ステージ構成:
 #   cpp-build-base   C++ ツールをビルドするための共通の開発パッケージ（Debian 13）
 #   colmap-build     COLMAP（SfM・歪み補正・位置合わせ）
-#   openmvs-build    OpenMVS（CPU で動く密な復元・メッシュ化・テクスチャ）
+#   openmvs-build    OpenMVS（密な復元・メッシュ化・テクスチャ。CUDA 版では密な復元に GPU を使う）
 #   opensplat-build  OpenSplat（3D Gaussian Splatting の学習）
 #   gltfpack-build   gltfpack（OBJ → GLB 変換）
 #   node-tools       splat-transform（PLY → SOG 変換、Node.js 製）
 #   vpsd-build       常駐の位置合わせ（pycolmap・numpy・Pillow）を入れた Python の仮想環境
-#   worker-libs      実行に要る共有ライブラリのパッケージ名を、ビルドした実行ファイルから割り出す
+#   worker-libs      実行に要る共有ライブラリのパッケージ名（と CUDA 版では CUDA のライブラリ）を、ビルドした実行ファイルから割り出す
 #   web-build / server-build
 #   web / api / worker   最終イメージ
 #
@@ -34,6 +34,8 @@
 #     Homebrew は最新版（4.2.1）を追いかけるが、macOS 向けなのでコンテナには使えない。
 #
 # worker は既定で CPU 用。WORKER_VARIANT=cuda で GTX 1060（Compute Capability 6.1）用に作る。
+#   CUDA は 12.9（Pascal を扱える最後の系列 12.x の最新）。13 で Pascal が外れたので上げない。
+#   ドライバーは 580 系列（Pascal を扱える最後の系列。CUDA 12.9 を動かせる）。
 
 ARG DEBIAN_VERSION=trixie
 ARG NODE_VERSION=26
@@ -66,16 +68,28 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG BUILD_JOBS=4
 
 FROM cpp-build-base AS cpp-build-cpu
-ENV COLMAP_CUDA=OFF OPENSPLAT_GPU=CPU
+ENV COLMAP_CUDA=OFF OPENMVS_CUDA=OFF OPENSPLAT_GPU=CPU
 
 FROM cpp-build-base AS cpp-build-cuda
-# Debian 13 の CUDA 12.4 は Pascal 対応。nvcc のホストコンパイラには GCC 13 を使う。
-RUN sed -i 's/^Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends nvidia-cuda-toolkit g++-13 curl \
-    && rm -rf /var/lib/apt/lists/*
-ENV COLMAP_CUDA=ON OPENSPLAT_GPU=CUDA CUDAHOSTCXX=/usr/bin/g++-13 \
-    LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/stubs
+# CUDA Toolkit は使う部品だけを NVIDIA の redist から入れる（apt でない理由は install-cuda.sh）。
+# 12.8 以降は GCC 14 に対応しているので、OS の標準のコンパイラのまま nvcc を使える
+# （以前の Debian の 12.4 は GCC 13 を要り、Debian の Ceres・OpenCV〔GCC 14〕と libstdc++ が食い違ってリンクできなかった）。
+# CUDA_REDIST_SHA256 は redistrib_<版>.json の sha256。版を変えたら json を取って sha256sum で書き直す。
+ARG CUDA_VERSION=12.9.2
+ARG CUDA_REDIST_SHA256=236b051e6c7915a31ed9da369ea74ddb5b0fbf77eb1dffc10640e7ce6ed10257
+COPY deploy/docker/install-cuda.sh /usr/local/bin/install-cuda.sh
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl xz-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && install-cuda.sh "${CUDA_VERSION}" "${CUDA_REDIST_SHA256}" /usr/local/cuda \
+        cuda_nvcc cuda_cudart cuda_cccl cuda_nvrtc cuda_nvtx cuda_profiler_api cuda_cuobjdump \
+        libcurand libcublas libcufft libcusparse libcusolver libnvjitlink \
+    && echo /usr/local/cuda/lib > /etc/ld.so.conf.d/cuda.conf \
+    && ldconfig
+# LIBRARY_PATH: GPU の無いビルド機では libcuda.so（ドライバー）が無いので、リンクだけ stub で済ませる（実行時はドライバーのもの）。
+ENV COLMAP_CUDA=ON OPENMVS_CUDA=ON OPENSPLAT_GPU=CUDA \
+    PATH=/usr/local/cuda/bin:${PATH} CUDA_HOME=/usr/local/cuda CUDAToolkit_ROOT=/usr/local/cuda \
+    LIBRARY_PATH=/usr/local/cuda/lib/stubs
 
 # ----------------------------------------------------------------------------
 # COLMAP
@@ -111,7 +125,7 @@ RUN cmake -S /src/colmap -B /src/colmap/build -GNinja \
 # ----------------------------------------------------------------------------
 # OpenMVS（AGPL-3.0。別の実行ファイルとして呼ぶだけなので、このアプリのコードには影響しない）
 # ----------------------------------------------------------------------------
-FROM cpp-build-base AS openmvs-build
+FROM cpp-build-${WORKER_VARIANT} AS openmvs-build
 ARG OPENMVS_VERSION=v2.4.0
 ARG BUILD_JOBS
 RUN git clone --depth 1 https://github.com/cdcseacave/VCG.git /src/vcglib \
@@ -124,7 +138,8 @@ RUN grep -rl "cv::IMWRITE_JPEGXL_QUALITY" /src/openMVS | xargs -r sed -i 's/cv::
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/opt/openmvs \
         -DVCG_ROOT=/src/vcglib \
-        -DOpenMVS_USE_CUDA=OFF \
+        -DOpenMVS_USE_CUDA="${OPENMVS_CUDA}" \
+        -DCMAKE_CUDA_ARCHITECTURES=61 \
         -DOpenMVS_USE_PYTHON=OFF \
     && cmake --build /src/openMVS/build -j ${BUILD_JOBS} \
     && cmake --install /src/openMVS/build \
@@ -164,10 +179,7 @@ RUN if [ "${OPENSPLAT_GPU}" = CUDA ]; then \
     fi \
     && test -f /opt/pytorch/torch/share/cmake/Torch/TorchConfig.cmake
 RUN git clone --depth 1 --branch ${OPENSPLAT_VERSION} https://github.com/WebODM/OpenSplat.git /src/opensplat
-# nvcc が GCC 13 のライブラリディレクトリを加えるため、C++ 本体のコンパイラが使う libstdc++ を先に探す。
-# Debian の OpenCV は GCC 14 の CXXABI_1.3.15 を要求する。
-RUN LDFLAGS="-L$(dirname "$(c++ -print-file-name=libstdc++.so)")" \
-    cmake -S /src/opensplat -B /src/opensplat/build -GNinja \
+RUN cmake -S /src/opensplat -B /src/opensplat/build -GNinja \
         -DCMAKE_BUILD_TYPE=Release \
         -DGPU_RUNTIME="${OPENSPLAT_GPU}" \
         -DCMAKE_CUDA_ARCHITECTURES=61 \
@@ -226,13 +238,17 @@ COPY --from=openmvs-build /opt/openmvs/run/ /check/
 COPY --from=opensplat-build /opt/opensplat/bin/opensplat /check/opensplat
 COPY --from=opensplat-build /opt/pytorch /opt/pytorch
 COPY --from=gltfpack-build /opt/gltfpack/bin/gltfpack /check/gltfpack
+# CUDA 版: /usr/local/cuda のライブラリは apt のパッケージではないので、読み込まれるものだけを /cuda-runtime に写す
+# （実行用イメージの /opt/cuda/lib に置く）。Toolkit を丸ごと入れると数 GB 増える。
 RUN set -eu; \
     export LD_LIBRARY_PATH=/opt/pytorch/torch/lib; \
-    for f in /check/*; do ldd "$f"; done \
-      | awk '$3 ~ /^\// {print $3}' | grep -v '^/opt/' | sort -u \
+    for f in /check/*; do ldd "$f"; done | awk '$3 ~ /^\// {print $3}' | sort -u > /tmp/worker-libs.txt; \
+    grep -v -e '^/opt/' -e '^/usr/local/cuda' /tmp/worker-libs.txt \
       | xargs -r -n1 sh -c 'dpkg -S "$(readlink -f "$0")" 2>/dev/null || dpkg -S "$0"' \
       | cut -d: -f1 | sort -u > /worker-packages.txt; \
-    cat /worker-packages.txt
+    mkdir -p /cuda-runtime; \
+    grep '^/usr/local/cuda' /tmp/worker-libs.txt | xargs -r cp -L -t /cuda-runtime; \
+    cat /worker-packages.txt; ls -l /cuda-runtime
 
 # ----------------------------------------------------------------------------
 # Web（Vite + React + TypeScript）
@@ -288,7 +304,7 @@ ENTRYPOINT ["/app/scanner-server"]
 FROM debian:${DEBIAN_VERSION}-slim AS worker-runtime-cpu
 
 FROM worker-runtime-cpu AS worker-runtime-cuda
-RUN sed -i 's/^Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources
+# NVIDIA のコンテナランタイムに、計算（libcuda）と nvidia-smi を差し込ませる。
 ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
 
 FROM worker-runtime-${WORKER_VARIANT} AS worker
@@ -302,15 +318,17 @@ COPY --from=colmap-build /opt/colmap/bin/colmap /usr/local/bin/colmap
 COPY --from=openmvs-build /opt/openmvs/run/ /usr/local/bin/OpenMVS/
 COPY --from=opensplat-build /opt/opensplat/bin/opensplat /usr/local/bin/opensplat
 COPY --from=opensplat-build /opt/pytorch /opt/pytorch
+COPY --from=worker-libs /cuda-runtime/ /opt/cuda/lib/
 COPY --from=gltfpack-build /opt/gltfpack/bin/gltfpack /usr/local/bin/gltfpack
 COPY --from=vpsd-build /opt/vpsd /opt/vpsd
 COPY --from=node-tools /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-tools /usr/local/lib/node_modules/@playcanvas/splat-transform /usr/local/lib/node_modules/@playcanvas/splat-transform
-# - libtorch の場所を動的リンカに教える（LD_LIBRARY_PATH に頼らない）。
+# - libtorch と CUDA のライブラリ（CUDA 版だけ。CPU 版では空）の場所を動的リンカに教える（LD_LIBRARY_PATH に頼らない）。
 # - splat-transform の実行ファイル名を package.json の bin から解決して PATH に置く。
 # - 共有ライブラリが1つでも見つからなければビルド失敗にする（入れ忘れを実行時ではなくビルド時に見つける）。
 RUN set -eu; \
     { echo /opt/pytorch/torch/lib; [ -d /opt/pytorch/torch.libs ] && echo /opt/pytorch/torch.libs; } > /etc/ld.so.conf.d/pytorch.conf; \
+    echo /opt/cuda/lib > /etc/ld.so.conf.d/cuda.conf; \
     ldconfig; \
     bin_rel="$(node -e 'const b=require("/usr/local/lib/node_modules/@playcanvas/splat-transform/package.json").bin; console.log(typeof b==="string"?b:b["splat-transform"])')"; \
     ln -s "/usr/local/lib/node_modules/@playcanvas/splat-transform/${bin_rel}" /usr/local/bin/splat-transform; \
