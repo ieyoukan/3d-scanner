@@ -50,7 +50,8 @@ type PipelineInfo struct {
 	SplatManual   bool   `json:"splatManual"`
 	ColmapVersion string `json:"colmapVersion"`
 	ColmapGPU     bool   `json:"colmapGpu"`
-	// GPU は、GPU を使う設定のときにワーカーが見つけた GPU（名前, ドライバーの版）。使わない設定なら空。
+	// GPU は、GPU を使う設定のときにワーカーが見つけた GPU の名前。使わない設定なら空。
+	// ドライバーの版は認証なしのこの API には出さない（起動時のログにある）。
 	GPU string `json:"gpu,omitempty"`
 }
 

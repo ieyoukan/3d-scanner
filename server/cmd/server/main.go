@@ -245,7 +245,7 @@ func pipelineInfo(cfg config.Config, caps reconstruction.Capabilities, p *recons
 		SplatDevice:     "gpu",
 		ColmapVersion:   caps.ColmapVersion,
 		ColmapGPU:       caps.ColmapGPU,
-		GPU:             caps.GPU,
+		GPU:             reconstruction.GPUName(caps.GPU),
 		SplatDeferred:   cfg.Pipeline.EnableSplat && cfg.Jobs.DeferSplat,
 		SplatManual:     cfg.Pipeline.EnableSplat && !cfg.Jobs.SplatAuto,
 	}

@@ -303,7 +303,7 @@ func (p *Pipeline) runSfM(ctx context.Context, job Job, rep Reporter) (string, e
 	//   single_camera: 全写真の寸法が同じなら「同じカメラ・同じズーム」とみなして f,cx,cy,k を共有する。
 	//     推定する未知数が減って安定する。寸法が混ざっていたら別々のカメラとして推定する。
 	//   use_gpu: COLMAP_USE_GPU のとき CUDA 版の SIFT を使う（CUDA つきの COLMAP は画面〔OpenGL〕なしで動く）。
-	//     CPU 版の COLMAP で true にすると起動を止める（cmd/server の checkGPU）。
+	//     CPU 版の COLMAP で true にすると起動を止める（CheckGPU）。
 	args := []string{"feature_extractor",
 		"--database_path", ws.DatabasePath(),
 		"--image_path", ws.ImagesDir(),
@@ -897,9 +897,19 @@ func (p *Pipeline) runSplat(ctx context.Context, job Job, rep Reporter) (string,
 		return "", err
 	}
 	n, _ := PLYVertexCount(out)
-	device := "GPU"
-	if p.cfg.SplatForceCPU {
-		device = "CPU"
+	// 使った装置は、設定ではなく OpenSplat 自身の出力（「Using CUDA」など）で書く。CUDA を使えないと、OpenSplat は
+	// 止まらずに CPU で学習するので、設定から書くと「GPU」と嘘になりうる。
+	device := "CPU"
+	switch splatDevice(cmd.LogPath) {
+	case "CUDA", "MPS":
+		device = "GPU"
+	case "":
+		if !p.cfg.SplatForceCPU {
+			device = "GPU か CPU か不明"
+		}
+	}
+	if device == "CPU" && !p.cfg.SplatForceCPU {
+		p.log.Warn("GPU で学習する設定ですが、OpenSplat は CPU で学習しました", "scan", job.ID, "log", cmd.LogPath)
 	}
 	return fmt.Sprintf("%d個のガウシアンを学習しました（反復%d回、%s）。", n, p.cfg.SplatIterations, device), nil
 }

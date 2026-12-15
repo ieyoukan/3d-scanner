@@ -141,7 +141,7 @@ export interface PipelineInfo {
   splatDevice: 'cpu' | 'gpu';
   colmapVersion: string;
   colmapGpu: boolean;
-  /** GPU を使う設定のときにワーカーが見つけた GPU（名前, ドライバーの版）。使わない設定なら無い。 */
+  /** GPU を使う設定のときにワーカーが見つけた GPU の名前。使わない設定なら無い。 */
   gpu?: string;
   /** true なら、3DGS はメッシュの後で（手が空いたときに）作る。 */
   splatDeferred: boolean;
