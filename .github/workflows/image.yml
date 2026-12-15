@@ -103,14 +103,16 @@ jobs:
           # 作り直すと中身が同じでもタグが新しくなり、worker が入れ替わって処理中のジョブが止まるため。次の push で追いつく。
           revision=""
           for attempt in 1 2 3; do
-            if out="$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{ json .Image }}' 2>&1)"; then
-              revision="$(echo "$out" | jq -r 'if has("config") then . else .["linux/amd64"] end | .config.Labels["org.opencontainers.image.revision"] // empty')"
+            # stderr は JSON に混ぜない（警告が 1 行出ても jq が読めるように）。jq が読めない形なら、ビルドする側に倒す。
+            if out="$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{ json .Image }}' 2>"$RUNNER_TEMP/inspect.err")"; then
+              revision="$(echo "$out" | jq -r 'if has("config") then . else .["linux/amd64"] end | .config.Labels["org.opencontainers.image.revision"] // empty' 2>/dev/null || true)"
               break
             fi
-            if echo "$out" | grep -qiE 'not found|manifest unknown|name unknown|403 Forbidden|denied|unauthorized'; then
+            err="$(cat "$RUNNER_TEMP/inspect.err")"
+            if echo "$err" | grep -qiE 'not found|manifest unknown|name unknown|403 Forbidden|denied|unauthorized'; then
               break
             fi
-            echo "公開済みのイメージを読めません（$attempt 回目）: $out"
+            echo "公開済みのイメージを読めません（$attempt 回目）: $err"
             if [ "$attempt" = 3 ]; then
               echo "::error::$IMAGE:latest を読めないので、このイメージは作りません（次の push で追いつく）"
               exit 1
@@ -145,7 +147,7 @@ jobs:
 
       - name: ビルドキャッシュの場所を決める
         # worker-cuda（CUDA Toolkit と libtorch で約 8GB）は、Actions のキャッシュ（リポジトリで 10GB まで）に入れると
-        # 他のイメージのキャッシュを追い出す。ghcr の buildcache タグに置き、main だけが書く（PR は読むだけ）。
+        # 他のイメージのキャッシュを追い出す。ghcr の buildcache タグに置き、main だけが書く（PR と、main 以外の手動実行は読むだけ）。
         if: steps.changed.outputs.build == 'true'
         id: cache
         env:
@@ -155,7 +157,7 @@ jobs:
           if [ "$VARIANT" = cuda ]; then
             ref="ghcr.io/${GITHUB_REPOSITORY}-${TARGET}-cuda:buildcache"
             echo "from=type=registry,ref=$ref" >> "$GITHUB_OUTPUT"
-            if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$GITHUB_REF" = refs/heads/main ]; then
               echo "to=type=registry,ref=$ref,mode=max,ignore-error=true" >> "$GITHUB_OUTPUT"
             fi
           else
