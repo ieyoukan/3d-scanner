@@ -19,7 +19,7 @@
 # （2026-12 に worker-cuda が 2 回失敗し、そのあとは作られなかった）。起点を公開済みの版にすれば、次の push で必ず追いつく。
 #
 # worker の初回は COLMAP・OpenMVS・OpenSplat のコンパイルに 1 時間以上かかる。2 回目以降は、変わっていない層を
-# キャッシュ（GitHub Actions のキャッシュ）から再利用するので短くなる。
+# キャッシュ（web・api・worker は GitHub Actions のキャッシュ、worker-cuda は ghcr の buildcache タグ）から再利用するので短くなる。
 name: Image
 
 on:
@@ -72,13 +72,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # push の前後のコミットを比べるため、少し深く取る。
+          # 公開済みの版のコミットと比べるため、少し深く取る（それより古ければ、そのコミットだけを取りに行く）。
           fetch-depth: 50
 
       - name: GHCR にログイン
-        # Pull Request では push しないのでログインも不要（fork からの PR に権限を渡さない）。
         # push では、公開済みのイメージのラベルを読むために、変更の判定より先にログインする。
-        if: github.event_name != 'pull_request'
+        # 同じリポジトリからの Pull Request は、worker-cuda のビルドキャッシュ（ghcr）を読むためにログインする（push はしない）。
+        # fork からの Pull Request ではログインしない（権限を渡さない）。
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -97,9 +98,25 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           # 公開済みの latest が作られたコミット。イメージが index（attestation つき）なら linux/amd64 の設定を見る。
-          revision="$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{ json .Image }}' 2>/dev/null \
-            | jq -r 'if has("config") then . else .["linux/amd64"] end | .config.Labels["org.opencontainers.image.revision"] // empty' \
-            2>/dev/null || true)"
+          # 「無い」（ghcr は、無い package にも 403 を返す）ときはビルドする。認証が壊れていても push で失敗するので、
+          # タグは増えない。それ以外（ghcr の一時的な失敗など）は 3 回やり直し、だめならこのイメージを作らずに失敗にする。
+          # 作り直すと中身が同じでもタグが新しくなり、worker が入れ替わって処理中のジョブが止まるため。次の push で追いつく。
+          revision=""
+          for attempt in 1 2 3; do
+            if out="$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{ json .Image }}' 2>&1)"; then
+              revision="$(echo "$out" | jq -r 'if has("config") then . else .["linux/amd64"] end | .config.Labels["org.opencontainers.image.revision"] // empty')"
+              break
+            fi
+            if echo "$out" | grep -qiE 'not found|manifest unknown|name unknown|403 Forbidden|denied|unauthorized'; then
+              break
+            fi
+            echo "公開済みのイメージを読めません（$attempt 回目）: $out"
+            if [ "$attempt" = 3 ]; then
+              echo "::error::$IMAGE:latest を読めないので、このイメージは作りません（次の push で追いつく）"
+              exit 1
+            fi
+            sleep $((attempt * 20))
+          done
           if [ -z "$revision" ]; then
             echo "公開済みの $IMAGE:latest が無いか、作ったコミットが読めないので、ビルドします。"
             echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
@@ -125,6 +142,26 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           df -h /
+
+      - name: ビルドキャッシュの場所を決める
+        # worker-cuda（CUDA Toolkit と libtorch で約 8GB）は、Actions のキャッシュ（リポジトリで 10GB まで）に入れると
+        # 他のイメージのキャッシュを追い出す。ghcr の buildcache タグに置き、main だけが書く（PR は読むだけ）。
+        if: steps.changed.outputs.build == 'true'
+        id: cache
+        env:
+          TARGET: ${{ matrix.target }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          if [ "$VARIANT" = cuda ]; then
+            ref="ghcr.io/${GITHUB_REPOSITORY}-${TARGET}-cuda:buildcache"
+            echo "from=type=registry,ref=$ref" >> "$GITHUB_OUTPUT"
+            if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+              echo "to=type=registry,ref=$ref,mode=max,ignore-error=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "from=type=gha,scope=$TARGET" >> "$GITHUB_OUTPUT"
+            echo "to=type=gha,mode=max,scope=$TARGET,ignore-error=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: タグとラベルを決める
         if: steps.changed.outputs.build == 'true'
@@ -152,6 +189,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # mode=max: 最終イメージに含まれない途中の層（COLMAP のビルド結果など）もキャッシュする。
-          # scope を役割ごとに分け、互いのキャッシュを上書きしないようにする。
-          cache-from: type=gha,scope=${{ matrix.target }}${{ matrix.variant == 'cuda' && '-cuda' || '' }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target }}${{ matrix.variant == 'cuda' && '-cuda' || '' }},ignore-error=true
+          # 場所は「ビルドキャッシュの場所を決める」。Actions のキャッシュは役割ごとに scope を分け、互いに上書きしない。
+          cache-from: ${{ steps.cache.outputs.from }}
+          cache-to: ${{ steps.cache.outputs.to }}

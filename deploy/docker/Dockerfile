@@ -75,6 +75,8 @@ FROM cpp-build-base AS cpp-build-cuda
 # 12.8 以降は GCC 14 に対応しているので、OS の標準のコンパイラのまま nvcc を使える
 # （以前の Debian の 12.4 は GCC 13 を要り、Debian の Ceres・OpenCV〔GCC 14〕と libstdc++ が食い違ってリンクできなかった）。
 # CUDA_REDIST_SHA256 は redistrib_<版>.json の sha256。版を変えたら json を取って sha256sum で書き直す。
+# 部品: COLMAP・OpenMVS が使うのは cudart・curand（と実行時のドライバー）。libtorch の CMake は nvrtc・nvtx・profiler_api の
+# ヘッダーを見る。cuBLAS・cuFFT などは libtorch が自分の写しを同梱しているので入れない（xz で約 2.2GB 減る）。
 ARG CUDA_VERSION=12.9.2
 ARG CUDA_REDIST_SHA256=236b051e6c7915a31ed9da369ea74ddb5b0fbf77eb1dffc10640e7ce6ed10257
 COPY deploy/docker/install-cuda.sh /usr/local/bin/install-cuda.sh
@@ -82,8 +84,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && install-cuda.sh "${CUDA_VERSION}" "${CUDA_REDIST_SHA256}" /usr/local/cuda \
-        cuda_nvcc cuda_cudart cuda_cccl cuda_nvrtc cuda_nvtx cuda_profiler_api cuda_cuobjdump \
-        libcurand libcublas libcufft libcusparse libcusolver libnvjitlink \
+        cuda_nvcc cuda_cudart cuda_cccl cuda_nvrtc cuda_nvtx cuda_profiler_api cuda_cuobjdump libcurand \
     && echo /usr/local/cuda/lib > /etc/ld.so.conf.d/cuda.conf \
     && ldconfig
 # LIBRARY_PATH: GPU の無いビルド機では libcuda.so（ドライバー）が無いので、リンクだけ stub で済ませる（実行時はドライバーのもの）。
@@ -141,6 +142,8 @@ RUN grep -rl "cv::IMWRITE_JPEGXL_QUALITY" /src/openMVS | xargs -r sed -i 's/cv::
         -DOpenMVS_USE_CUDA="${OPENMVS_CUDA}" \
         -DCMAKE_CUDA_ARCHITECTURES=61 \
         -DOpenMVS_USE_PYTHON=OFF \
+    # CUDA コンパイラの確認に失敗すると、OpenMVS は「Continuing without it」と出して CPU 版でビルドを続ける。黙って外れないよう確かめる。
+    && if [ "${OPENMVS_CUDA}" = ON ]; then grep -q 'PatchMatchCUDA.cu' /src/openMVS/build/build.ninja; fi \
     && cmake --build /src/openMVS/build -j ${BUILD_JOBS} \
     && cmake --install /src/openMVS/build \
     && mkdir -p /opt/openmvs/run \
@@ -240,11 +243,12 @@ FROM cpp-build-${WORKER_VARIANT} AS worker-libs
 COPY --from=colmap-build /opt/colmap/bin/colmap /check/colmap
 COPY --from=openmvs-build /opt/openmvs/run/ /check/
 COPY --from=opensplat-build /opt/opensplat/bin/opensplat /check/opensplat
-COPY --from=opensplat-build /opt/pytorch /opt/pytorch
 COPY --from=gltfpack-build /opt/gltfpack/bin/gltfpack /check/gltfpack
 # CUDA 版: /usr/local/cuda のライブラリは apt のパッケージではないので、読み込まれるものだけを /cuda-runtime に写す
 # （実行用イメージの /opt/cuda/lib に置く）。Toolkit を丸ごと入れると数 GB 増える。
-RUN set -eu; \
+# libtorch（CUDA 版は約 2.5GB）は COPY せずに bind で読むだけにする（層とビルドキャッシュに 3 つ目の写しを作らない）。
+RUN --mount=type=bind,from=opensplat-build,source=/opt/pytorch,target=/opt/pytorch \
+    set -eu; \
     export LD_LIBRARY_PATH=/opt/pytorch/torch/lib; \
     for f in /check/*; do ldd "$f"; done | awk '$3 ~ /^\// {print $3}' | sort -u > /tmp/worker-libs.txt; \
     grep -v -e '^/opt/' -e '^/usr/local/cuda' /tmp/worker-libs.txt \
@@ -352,6 +356,7 @@ RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin 
     && mkdir -p /data && chown -R scanner:scanner /data
 COPY --from=server-build /out/scanner-server /out/reconstruct /app/
 ENV ROLE=worker \
+    WORKER_VARIANT=${WORKER_VARIANT} \
     LISTEN_ADDR=:8081 \
     DATA_DIR=/data \
     OPENMVS_DIR=/usr/local/bin/OpenMVS \
