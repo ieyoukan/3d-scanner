@@ -170,8 +170,8 @@ config:
     # -- 3D Gaussian Splatting を作るか。
     enableSplat: true
     # -- メッシュの作り方。
-    #   auto:    COLMAP が CUDA 対応なら dense、そうでなく OpenMVS があれば openmvs、どちらも無ければ sparse
-    #   openmvs: OpenMVS で密な復元（CPU で動く。31 枚で数分。細い物や模様の少ない面も出る）
+    #   auto:    OpenMVS があれば openmvs、なければ COLMAP が CUDA 対応なら dense、どちらも無ければ sparse
+    #   openmvs: OpenMVS で密な復元（CPU 版は CPU で 31 枚で数分、CUDA 版は奥行きの推定に GPU。細い物や模様の少ない面も出る）
     #   dense:   COLMAP の密な復元（patch_match_stereo）。NVIDIA GPU と CUDA 入りイメージが必要
     #   sparse:  疎な点群からの簡易メッシュ。CPU で速いが粗い
     meshMode: auto

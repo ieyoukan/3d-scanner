@@ -111,10 +111,17 @@ func runWorker(ctx context.Context, stop context.CancelFunc, cfg config.Config, 
 	if cfg.Pipeline.MeshMode == config.MeshModeOpenMVS && !caps.OpenMVS {
 		return fmt.Errorf("MESH_MODE=openmvs ですが、OPENMVS_DIR（%q）に OpenMVS の実行ファイルがそろっていません", cfg.Pipeline.OpenMVSDir)
 	}
+	// GPU を使う設定なら、GPU が本当に使えるかを確かめる（使えなければ黙って CPU で動かさず、止める）。
+	gpu, err := reconstruction.CheckGPU(ctx, runner, cfg.Pipeline, caps)
+	if err != nil {
+		return err
+	}
+	caps.GPU = gpu
 	pipeline := reconstruction.New(cfg.Pipeline, runner, caps, log)
 	info := pipelineInfo(cfg, caps, pipeline)
-	log.Info("復元パイプラインの構成", "colmap", caps.ColmapVersion, "colmapGPU", caps.ColmapGPU, "openmvs", caps.OpenMVS,
-		"meshMode", info.MeshMode, "splatDevice", info.SplatDevice, "splatIterations", info.SplatIterations)
+	log.Info("復元パイプラインの構成", "colmap", caps.ColmapVersion, "colmapGPU", caps.ColmapGPU, "colmapUseGPU", cfg.Pipeline.ColmapUseGPU,
+		"gpu", caps.GPU, "openmvs", caps.OpenMVS, "meshMode", info.MeshMode, "splatDevice", info.SplatDevice,
+		"splatIterations", info.SplatIterations)
 
 	svc := jobs.New(pg, root, pipeline, cfg.Jobs, log)
 	// 前回のプロセスが実行中のまま残したジョブを片付けてから、ワーカーを動かす。
@@ -238,6 +245,7 @@ func pipelineInfo(cfg config.Config, caps reconstruction.Capabilities, p *recons
 		SplatDevice:     "gpu",
 		ColmapVersion:   caps.ColmapVersion,
 		ColmapGPU:       caps.ColmapGPU,
+		GPU:             reconstruction.GPUName(caps.GPU),
 		SplatDeferred:   cfg.Pipeline.EnableSplat && cfg.Jobs.DeferSplat,
 		SplatManual:     cfg.Pipeline.EnableSplat && !cfg.Jobs.SplatAuto,
 	}

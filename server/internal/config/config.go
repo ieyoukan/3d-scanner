@@ -112,7 +112,7 @@ type Jobs struct {
 type MeshMode string
 
 const (
-	// MeshModeAuto: COLMAP が CUDA 対応なら dense、そうでなければ sparse。
+	// MeshModeAuto: OpenMVS があれば openmvs、なければ COLMAP が CUDA 対応なら dense、どちらもなければ sparse。
 	MeshModeAuto MeshMode = "auto"
 	// MeshModeDense: patch_match_stereo → stereo_fusion → poisson_mesher（CUDA 必須）。
 	MeshModeDense MeshMode = "dense"
@@ -180,6 +180,9 @@ type Pipeline struct {
 	SplatDownscale float64
 	// SplatForceCPU が true なら --cpu を付けて CPU 実行を強制する。
 	SplatForceCPU bool
+	// WorkerVariant はワーカーのイメージの種類（"cpu" か "cuda"。イメージが ENV WORKER_VARIANT で持つ）。
+	// コンテナの外で動かすときは空（分からない）。GPU を使う設定の検査に使う（reconstruction.CheckGPU）。
+	WorkerVariant string
 
 	SfMTimeout   time.Duration
 	MVSTimeout   time.Duration
@@ -243,6 +246,7 @@ func readPipeline(r *reader) Pipeline {
 		RequireTools:           r.boolean("REQUIRE_TOOLS", true),
 		ColmapBin:              r.str("COLMAP_BIN", "colmap"),
 		OpenSplatBin:           r.str("OPENSPLAT_BIN", "opensplat"),
+		WorkerVariant:          r.str("WORKER_VARIANT", ""),
 		GltfpackBin:            r.str("GLTFPACK_BIN", "gltfpack"),
 		SplatTransformBin:      r.str("SPLAT_TRANSFORM_BIN", "splat-transform"),
 		EnableMesh:             r.boolean("ENABLE_MESH", true),

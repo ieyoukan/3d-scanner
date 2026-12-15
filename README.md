@@ -83,13 +83,20 @@ CPU での 3DGS の学習は数十分かかるので、既定では自動で作�
 
 ### CPU 版と CUDA 版
 
-既定のワーカーイメージは CPU 専用。GTX 1060 用の `3d-scanner-worker-cuda` は CUDA 12.4 でビルドする。
+既定のワーカーイメージは CPU 専用。GTX 1060 用の `3d-scanner-worker-cuda` は CUDA 12.9 でビルドする
+（Pascal を扱えるのは CUDA 12.x まで。ドライバーは 580 系列。設計は [docs/gpu-worker.md](docs/gpu-worker.md)）。
 
 | 出力 | CPU 版（既定） | GTX 1060 用の CUDA 版 |
 | --- | --- | --- |
-| SfM | CPU で SIFT の特徴抽出と照合 | CUDA で SIFT の特徴抽出と照合 |
-| メッシュ | **OpenMVS** で密な復元（CPU。31 枚で数分） | COLMAP の密な復元（MVS）によるメッシュ |
-| 3DGS | CPU で学習（1 反復あたり約 1 秒。遅い） | GPU で学習 |
+| SfM | CPU で SIFT の特徴抽出と照合 | CUDA で SIFT の特徴抽出と照合（`colmapUseGPU`）。SfM の本体（mapper・BA）は CPU |
+| メッシュ | **OpenMVS** で密な復元（CPU。31 枚で数分） | **OpenMVS** で密な復元（奥行きの推定に GPU） |
+| 3DGS | CPU で学習（1 反復あたり約 1 秒。遅い） | GPU で学習（`splatForceCPU: false`） |
+| 位置合わせ・撮りながら作る | CPU（pycolmap） | CPU のまま（PyPI の pycolmap は CPU 版） |
+
+`MESH_MODE=auto` は、OpenMVS があれば CUDA 版でも OpenMVS を選ぶ（テクスチャを貼り、背景を切り詰めるため。
+イメージを替えただけでメッシュの作り方が変わらないように）。COLMAP の密な復元にするときは `meshMode: dense`。
+GPU を使う設定（`colmapUseGPU` か `splatForceCPU: false`）で GPU が見つからないときは、ワーカーは起動を止める
+（黙って CPU で動かさない）。見つけた GPU は起動時のログと `/api/config` の `pipeline.gpu` に出る。
 
 COLMAP の密な復元（`patch_match_stereo`）は CUDA が必須で、CPU では実行できない。そこで GPU が無いときは
 OpenMVS（CPU で動く）で密な点群 → メッシュ → テクスチャを作る（`MESH_MODE=auto` の既定）。1 周の動画（31 枚）で、
@@ -195,7 +202,7 @@ docker run --rm -v "$PWD/samples/sceaux:/work" -e SPLAT_ITERATIONS=300 \
 | `MAX_QUEUED_SCANS` | `5` | 順番待ち＋実行中の上限 |
 | `MIN_FREE_DISK_MB` | `2048` | 空きがこれを下回ったら受付を断る |
 | `ENABLE_MESH` / `ENABLE_SPLAT` | `true` | 各分岐を実行するか |
-| `MESH_MODE` | `auto` | `auto`（GPU があれば `dense`、無く OpenMVS があれば `openmvs`、どちらも無ければ `sparse`）/ `openmvs` / `dense` / `sparse` |
+| `MESH_MODE` | `auto` | `auto`（OpenMVS があれば `openmvs`、無く COLMAP が CUDA 対応なら `dense`、どちらも無ければ `sparse`）/ `openmvs` / `dense` / `sparse` |
 | `OPENMVS_DIR` | – | OpenMVS の実行ファイルの場所（worker イメージでは `/usr/local/bin/OpenMVS`） |
 | `OPENMVS_RESOLUTION_LEVEL` | `1` | 密な復元で写真を何回半分にするか（0 は等倍で数倍遅い） |
 | `OPENMVS_MAX_FACES` | `150000` | メッシュの面の数の上限 |
@@ -301,6 +308,8 @@ docker build -f deploy/docker/Dockerfile --target worker -t 3d-scanner-worker:de
 ```
 
 GTX 1060 用のワーカーは `--platform linux/amd64 --build-arg WORKER_VARIANT=cuda` を付けてビルドする。
+CUDA Toolkit は使う部品だけを NVIDIA の redist から sha256 を確かめて入れる（`deploy/docker/install-cuda.sh`）。
+NVIDIA の Debian 13 用 apt リポジトリには Pascal を扱えない CUDA 13 しかなく、Debian 12 用は鍵の署名（SHA1）を Debian 13 の apt が拒否するため。
 
 | イメージ | 土台 | 中身 |
 | --- | --- | --- |
@@ -321,6 +330,8 @@ CUDA 版を使うには、ノードで NVIDIA のドライバーとコンテナ�
 `nvidia.com/gpu` を公開してからワーカーを切り替える。Helm で `gpu.enabled=true`、`gpu.image.repository`、
 `gpu.image.tag` を指定する。k3s で NVIDIA ランタイムを使う場合は `gpu.runtimeClassName=nvidia` も指定する。
 `config.pipeline.colmapUseGPU=true` で SIFT に GPU を使い、`config.pipeline.splatForceCPU=false` で OpenSplat の CUDA 学習を有効にする。
+GPU は 1 枚なので、ワーカーの入れ替えは `Recreate`（新しい Pod が古い Pod の GPU を待って止まらない）。
+CPU 版と CUDA 版の両方のタグを Image Updater で最新に保っておけば、`gpu.enabled` だけで切り替えられる。
 
 ```bash
 # 構文と出力の確認（イメージのタグは必須。無いと描画を止める）
@@ -462,6 +473,7 @@ PVC は ReadWriteOnce（同時に 1 ノードからしかマウントできな�
 | [pgx](https://github.com/jackc/pgx) | PostgreSQL ドライバ | MIT |
 | [PostgreSQL](https://www.postgresql.org/) | DB | PostgreSQL License |
 | [tini](https://github.com/krallin/tini) | コンテナの PID 1 | MIT |
+| [CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit) 12.9 の実行時ライブラリ（CUDA 版のワーカーだけ） | GPU での実行 | NVIDIA CUDA Toolkit EULA（再配布を許された部品だけを入れる） |
 
 **OpenSplat（AGPL-3.0）について**: このアプリは OpenSplat を別プロセスとして実行するだけで、コードは取り込んでいない。
 ただし AGPL には「ネットワーク越しに利用させる場合もソースを提供する」という条項があるので、
