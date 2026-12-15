@@ -202,7 +202,7 @@ docker run --rm -v "$PWD/samples/sceaux:/work" -e SPLAT_ITERATIONS=300 \
 | `MAX_QUEUED_SCANS` | `5` | 順番待ち＋実行中の上限 |
 | `MIN_FREE_DISK_MB` | `2048` | 空きがこれを下回ったら受付を断る |
 | `ENABLE_MESH` / `ENABLE_SPLAT` | `true` | 各分岐を実行するか |
-| `MESH_MODE` | `auto` | `auto`（GPU があれば `dense`、無く OpenMVS があれば `openmvs`、どちらも無ければ `sparse`）/ `openmvs` / `dense` / `sparse` |
+| `MESH_MODE` | `auto` | `auto`（OpenMVS があれば `openmvs`、無く COLMAP が CUDA 対応なら `dense`、どちらも無ければ `sparse`）/ `openmvs` / `dense` / `sparse` |
 | `OPENMVS_DIR` | – | OpenMVS の実行ファイルの場所（worker イメージでは `/usr/local/bin/OpenMVS`） |
 | `OPENMVS_RESOLUTION_LEVEL` | `1` | 密な復元で写真を何回半分にするか（0 は等倍で数倍遅い） |
 | `OPENMVS_MAX_FACES` | `150000` | メッシュの面の数の上限 |

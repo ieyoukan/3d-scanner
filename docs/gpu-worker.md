@@ -84,15 +84,20 @@ config:
 
 ## 3. 使えていることを確かめられるようにする
 
-実装した: 起動時の自己診断（`reconstruction.CheckGPU`）と、`/api/config` の `pipeline.gpu`、起動時のログ。
+実装した: 起動時の自己診断（`reconstruction.CheckGPU`）と、`/api/config` の `pipeline.gpu`（GPU の名前だけ。
+ドライバーの版は認証なしの API に出さず、起動時のログに出す）、3DGS の結果に書く装置を OpenSplat の出力から読むこと。
 段ごとの証跡と dcgm-exporter は、比較（4 章）のあとで要るか決める。
 
 
 今回「GPU は見えているが使われていない」ことは、Pod に入って `colmap version` と `nvidia-smi` を見るまで分からなかった。これをアプリが言うようにする。
 
 - **起動時の自己診断（worker）:**
-  - `COLMAP_USE_GPU=true` なのに、`colmap version` に `with CUDA` がない、または CUDA の装置が 0 個なら、起動を失敗にする（readiness を通さない）。黙って CPU で動かさない。
-  - OpenSplat も同様に、`SPLAT_FORCE_CPU=false` なら CUDA が使えるかを見る。
+  - `COLMAP_USE_GPU=true` なのに `colmap version` に `with CUDA` がない、CUDA 版のイメージで `nvidia-smi` が GPU を報告しない、
+    のどちらかなら、プロセスを終了する（Pod は CrashLoopBackOff になり、ログに理由が出る）。黙って CPU で動かさない。
+  - OpenSplat は CUDA を使えないと「Using CPU」と出して CPU で学習を続ける。そこで、`SPLAT_FORCE_CPU=false` なのに
+    CPU 版のイメージ（イメージが持つ `WORKER_VARIANT=cpu`）なら起動を止める。学習の結果に書く装置も、設定ではなく
+    OpenSplat の出力（`Using CUDA` など）から読む。
+  - イメージの種類が分からない（コンテナの外）ときは NVIDIA を前提にしない（HIP 版の COLMAP、Metal 版の OpenSplat）。
 - **処理の証跡（PR #30 の reconstruction-evidence に足す）:** 段ごとに「CPU / CUDA（装置名）」と所要時間を記録し、処理状況の画面で出す。
 - **観測:** 起動時に `nvidia-smi --query-gpu=name,driver_version,memory.total` の結果をログに残す。
   - Grafana があるので、dcgm-exporter で GPU の使用率とメモリを見られるようにする（任意。Pascal は DCGM の対応が限られるので、`nvidia-smi` のログで足りるかもしれない）。
@@ -145,10 +150,21 @@ config:
 直し方: 比べる起点を「そのイメージの公開済みの最新が作られたコミット」にする。
 
 1. `docker buildx imagetools inspect ghcr.io/…-<role>:latest` で、ラベル `org.opencontainers.image.revision` を読む。metadata-action がもう付けている。
-2. イメージがない、読めない、またはその revision が履歴にない（`fetch-depth` を超える）なら、ビルドする。
+2. イメージがない（ghcr は無い package にも 403 を返すので、403・denied も含む）、または revision を取得できないなら、ビルドする。
+   浅い clone にその revision が無ければ、そのコミットだけを取りに行く。ghcr の一時的な失敗は 3 回やり直し、だめならそのイメージは
+   作らずにステップを失敗にする（作り直すとタグが新しくなり、worker が入れ替わって処理中のジョブが止まるため。次の push で追いつく）。
 3. あれば `git diff <revision>..HEAD` を `paths` と照らす。
 
 こうすると、失敗や取り消しがあっても、次の main への push で必ず追いつく。Image Updater は、その新しい `sha-` を拾う。
+
+### 5.2a worker-cuda のビルドキャッシュは ghcr に置く
+
+PR #32 の最初のビルドで、worker-cuda のキャッシュ（`type=gha,mode=max`）が約 12GB になり、リポジトリの Actions の
+キャッシュの上限（10GB）を超えて main の web・api・worker のキャッシュを追い出した。書き出しにも約 33 分かかった。
+
+- worker-cuda は ghcr の `3d-scanner-worker-cuda:buildcache` に置き、main だけが書く（PR は読むだけ）。
+- 使っていない CUDA の部品（cuBLAS・cuFFT・cuSPARSE・cuSOLVER・nvJitLink。libtorch が自分の写しを同梱している）を入れない。
+- worker-libs の段は libtorch を COPY せず bind で読む（同じ libtorch の 3 つ目の写しを作らない）。
 
 ### 5.3 Application の中の書き戻しを掃除する
 
