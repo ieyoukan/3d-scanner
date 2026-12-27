@@ -2,7 +2,7 @@
 // AR で撮る（arSession.ts）・位置合わせ（arLocator.ts）で共通。
 //
 // 画像は GPU で描き直してから読み出す:
-//   くっきり度  長辺 480px に縮めて同期で読む（小さいので速い）
+//   くっきり度  長辺 240px に縮めて同期で読む
 //   写真        フル解像度の描画先に描いて控え、あとで非同期で読み出す
 //   位置合わせ  専用の描画先に描いて、すぐ非同期で読み出す（写真の候補を上書きしない）
 // 読み出した画素は上下が逆になる（GL の約束）ので、描くときに上下を反転して、上の行から並ぶようにしておく。
@@ -10,8 +10,12 @@ import * as THREE from 'three';
 import { fit } from './frames';
 import { laplacianVariance, toGray } from './sharpness';
 
-/** くっきり度を測るときの長辺（画素）。動画と同じ。 */
-const scoreEdge = 480;
+/** くっきり度の同期読み出しの負荷を抑える。 */
+const scoreEdge = 240;
+/** 撮影中にくっきり度を測る最短の間隔（ミリ秒）。 */
+export const captureScoreMs = 100;
+/** GPUの通知を待ち続けると撮影を終了できないので、ここで同期読み出しに切り替える。 */
+const readbackTimeoutMs = 1200;
 /** 写真の長辺の上限（画素）。アップロードと同じ。 */
 export const photoEdge = 2048;
 
@@ -28,9 +32,10 @@ export function cameraImageOf(renderer: THREE.WebGLRenderer, view: XRView): { te
   const xrCamera = (view as XRView & { camera?: XRCameraLike }).camera;
   if (!xrCamera) return null;
   const tex = renderer.xr.getCameraTexture(xrCamera as unknown as Parameters<typeof renderer.xr.getCameraTexture>[0]);
-  return tex ? { tex, width: xrCamera.width, height: xrCamera.height } : null;
+  return tex?.sourceTexture && xrCamera.width > 0 && xrCamera.height > 0
+    ? { tex, width: xrCamera.width, height: xrCamera.height }
+    : null;
 }
-
 
 /** カメラ画像（ExternalTexture）を描き直して読み出す係。 */
 export function makeGrabber(renderer: THREE.WebGLRenderer) {
@@ -39,7 +44,7 @@ export function makeGrabber(renderer: THREE.WebGLRenderer) {
     uniforms: { tex: { value: null } },
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader:
-      'uniform sampler2D tex; varying vec2 vUv; void main() { gl_FragColor = texture2D(tex, vec2(vUv.x, 1.0 - vUv.y)); }',
+      'uniform sampler2D tex; varying vec2 vUv; void main() { gl_FragColor = vec4(texture2D(tex, vec2(vUv.x, 1.0 - vUv.y)).rgb, 1.0); }',
     depthTest: false,
     depthWrite: false,
   });
@@ -52,7 +57,10 @@ export function makeGrabber(renderer: THREE.WebGLRenderer) {
   let smallPixels = new Uint8Array(0);
   let gray = new Float32Array(0);
   let full: THREE.WebGLRenderTarget | null = null;
+  let spare: THREE.WebGLRenderTarget | null = null;
   let shot: THREE.WebGLRenderTarget | null = null;
+  let useAsync = true;
+  let disposed = false;
 
   const ensure = (rt: THREE.WebGLRenderTarget | null, w: number, h: number) => {
     if (rt && rt.width === w && rt.height === h) return rt;
@@ -70,14 +78,47 @@ export function makeGrabber(renderer: THREE.WebGLRenderer) {
     const previous = renderer.getRenderTarget();
     const xrEnabled = renderer.xr.enabled;
     renderer.xr.enabled = false;
-    renderer.setRenderTarget(rt);
-    renderer.render(quadScene, quadCamera);
-    renderer.xr.enabled = xrEnabled;
-    renderer.setRenderTarget(previous);
+    try {
+      renderer.setRenderTarget(rt);
+      renderer.render(quadScene, quadCamera);
+    } finally {
+      renderer.xr.enabled = xrEnabled;
+      renderer.setRenderTarget(previous);
+    }
   };
 
+  async function readBitmap(rt: THREE.WebGLRenderTarget): Promise<ImageBitmap> {
+    const { width, height } = rt;
+    let pixels = new Uint8Array(width * height * 4);
+    let read = false;
+    if (useAsync) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('GPUから写真を読み出せませんでした。')), readbackTimeoutMs);
+        });
+        await Promise.race([renderer.readRenderTargetPixelsAsync(rt, 0, 0, width, height, pixels), deadline]);
+        read = pixels[3] === 255;
+      } catch {
+        // 非同期で取れなかった画素は、下で同じ描画先から読み直す。
+      } finally {
+        clearTimeout(timer);
+      }
+      // 期限切れの読み出しが後から完了しても、同期で取得する画素には触れない。
+      if (!read) {
+        useAsync = false;
+        pixels = new Uint8Array(pixels.length);
+      }
+    }
+    if (disposed) throw new Error('ARの撮影を終了しました。');
+    if (!read) renderer.readRenderTargetPixels(rt, 0, 0, width, height, pixels);
+    // シェーダーはアルファを255で描く。読み出されなかった空の配列を写真として保存しない。
+    if (pixels[3] !== 255) throw new Error('GPUから写真を読み出せませんでした。');
+    return createImageBitmap(new ImageData(new Uint8ClampedArray(pixels.buffer), width, height));
+  }
+
   return {
-    /** くっきり度（長辺 480px に縮めたラプラシアン分散）。 */
+    /** くっきり度（小さく縮めた画像のラプラシアン分散）。 */
     score(tex: THREE.Texture, width: number, height: number): number {
       const s = fit(width, height, scoreEdge);
       small = ensure(small, s.width, s.height);
@@ -92,30 +133,37 @@ export function makeGrabber(renderer: THREE.WebGLRenderer) {
     /** いまのカメラ画像を、写真の候補として控える（前の候補は上書き）。 */
     keepCandidate(tex: THREE.Texture, width: number, height: number, maxEdge = photoEdge) {
       const s = fit(width, height, maxEdge);
+      if (!full) {
+        full = spare;
+        spare = null;
+      }
       full = ensure(full, s.width, s.height);
       draw(tex, full);
     },
-    /** 控えた候補を読み出して画像にする（読み出しの命令はすぐ出すので、この後に上書きしてよい）。 */
+    /** 同期読み出しに切り替わっても同じ写真を取れるよう、完了まで描画先を確保する。 */
     async readCandidate(): Promise<ImageBitmap> {
       const rt = full;
       if (!rt) throw new Error('候補がありません');
-      const pixels = new Uint8Array(rt.width * rt.height * 4);
-      await renderer.readRenderTargetPixelsAsync(rt, 0, 0, rt.width, rt.height, pixels);
-      return createImageBitmap(new ImageData(new Uint8ClampedArray(pixels.buffer), rt.width, rt.height));
+      full = null;
+      try {
+        return await readBitmap(rt);
+      } finally {
+        if (disposed || spare) rt.dispose();
+        else spare = rt;
+      }
     },
     /** いまのカメラ画像を、写真の候補とは別に読み出す（位置合わせに送る 1 枚）。 */
     async snapshot(tex: THREE.Texture, width: number, height: number, maxEdge = photoEdge): Promise<ImageBitmap> {
       const s = fit(width, height, maxEdge);
       shot = ensure(shot, s.width, s.height);
       draw(tex, shot);
-      const rt = shot;
-      const pixels = new Uint8Array(rt.width * rt.height * 4);
-      await renderer.readRenderTargetPixelsAsync(rt, 0, 0, rt.width, rt.height, pixels);
-      return createImageBitmap(new ImageData(new Uint8ClampedArray(pixels.buffer), rt.width, rt.height));
+      return readBitmap(shot);
     },
     dispose() {
+      disposed = true;
       small?.dispose();
       full?.dispose();
+      spare?.dispose();
       shot?.dispose();
       quad.geometry.dispose();
       material.dispose();

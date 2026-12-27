@@ -98,7 +98,7 @@ export function ArHud({ state, onRecord, onStop, onCancel, onReplace, onToggleMe
 
       {state?.noCameraImage && (
         <p className="absolute inset-x-6 top-24 rounded-lg bg-black/70 p-3 text-center text-sm text-amber">
-          この端末では AR で撮れません（カメラの画像を受け取れません）。
+          ARのカメラ画像を受け取れていません。
         </p>
       )}
 

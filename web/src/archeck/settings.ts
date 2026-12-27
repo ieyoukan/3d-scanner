@@ -3,7 +3,7 @@
 // 何を確かめるための設定か:
 //   referenceSpace  座標の基準。local（始めた所が原点）・local-floor（床が y=0）・unbounded（広い範囲を歩く用）
 //   cameraAccess    カメラ画像を受け取る（WebXR の camera-access）。AR で撮る・AR で見るは必ず使っている
-//   scoreMs         カメラ画像を GPU から同期で読み出す間隔（0 で無し）。AR で撮るは 45ms ごとにしている
+//   scoreMs         カメラ画像を GPU から同期で読み出す間隔（0 で無し）
 //   photoMs         写真の大きさで描いて非同期で読み出す間隔（0 で無し）。AR で撮るは区間ごと（だいたい 0.5 秒）
 //   depth           深度（WebXR の depth-sensing）。画面の中央までの距離を出す
 //   depthCloud      深度を世界の座標に起こして 2cm の格子に積み、点群として AR の中に描く（リアルタイムに形を作る方式の
@@ -11,7 +11,7 @@
 //   hitTest         面や特徴点に当てて、画面の中央までの距離を出す・目印を置く
 //   anchors         目印をアンカーで貼り付け、AR の推定の直しでどれだけ動いたかを出す
 // 上の 3 つ（cameraAccess・scoreMs・photoMs）を外したり付けたりして、AR の位置の狂いがこのアプリの負荷のせいかを切り分ける。
-import { photoEdge } from '../capture/arCamera';
+import { captureScoreMs, photoEdge } from '../capture/arCamera';
 
 export type ReferenceSpace = 'local' | 'local-floor' | 'unbounded';
 
@@ -26,9 +26,6 @@ export interface ArCheckSettings {
   hitTest: boolean;
   anchors: boolean;
 }
-
-/** AR で撮るときの同期の読み出しの間隔（capture/arSession.ts の scoreIntervalMs と同じ）。 */
-export const captureScoreMs = 45;
 
 export interface Preset {
   key: string;
