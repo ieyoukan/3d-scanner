@@ -31,7 +31,7 @@
 //
 // カメラ画像は WebXR の camera-access で受け取る（three.js が毎フレーム ExternalTexture にしてくれる）。
 // 画像は GPU で描き直してから読み出す:
-//   くっきり度  長辺 480px に縮めて同期で読む（小さいので速い）
+//   くっきり度  長辺240pxに縮め、100msおきに同期で読む
 //   写真        区間で一番くっきりしたコマを、フル解像度の描画先に描いて控える。区間が確定したら非同期で読み出す
 // 読み出した画素は上下が逆になる（GL の約束）ので、描くときに上下を反転して、上の行から並ぶようにしておく。
 //
@@ -40,7 +40,7 @@ import * as THREE from 'three';
 import type { LocalizeResult, SceneInfo } from '../api/types';
 import { cameraDistance, cropMesh, keepFraction } from '../viewer/arModel';
 import { createAnchorKeeper } from './arAnchor';
-import { cameraImageOf, makeGrabber, photoEdge } from './arCamera';
+import { cameraImageOf, captureScoreMs, makeGrabber, photoEdge } from './arCamera';
 import { createLocator, type LocateProgress } from './arLocator';
 import { createPlacer } from './arPlacement';
 import {
@@ -59,8 +59,6 @@ import { MotionMeter, MotionWarnings, type MotionWarning } from './sceneMotion';
 import { thinPairs } from './liveVideo';
 import { BestPerWindow, FrameCollector, framesPerSecond } from './video';
 
-/** くっきり度を測る最短の間隔（ミリ秒）。毎フレーム読み出すと AR の描画が遅れるので、間引く。 */
-const scoreIntervalMs = 45;
 /** 状態を画面に知らせる最短の間隔（ミリ秒）。 */
 const stateIntervalMs = 100;
 /** 中心の寄せ直しに使うカメラの位置と視線を控える間隔（ミリ秒）と、寄せ直す間隔。 */
@@ -165,9 +163,10 @@ export async function startAr(opts: {
     domOverlay: { root: opts.overlay },
   } as XRSessionInit);
 
-  const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
-  renderer.setPixelRatio(window.devicePixelRatio);
+  // ガイドの描画を軽くする。保存する写真は別の描画先で元の解像度を維持する。
+  const renderer = new THREE.WebGLRenderer({ alpha: true });
   renderer.xr.enabled = true;
+  renderer.xr.setFramebufferScaleFactor(0.75);
   renderer.xr.setReferenceSpaceType('local');
 
   let session: XRSession;
@@ -459,7 +458,7 @@ export async function startAr(opts: {
 
     if (phase === 'locating' && locator) {
       const image = cameraImageOf(renderer, view);
-      if (!image) noCameraImage = true;
+      noCameraImage = !image;
       locator.update(now, { pos, fwd }, image);
       const m = locator.alignment();
       if (m) applyAlignment(m);
@@ -475,9 +474,9 @@ export async function startAr(opts: {
       elapsed = (now - recordStart) / 1000;
       progress = sceneMode ? meter.update(p, f, interval) : elapsed;
       const image = cameraImageOf(renderer, view);
-      if (!image) {
-        noCameraImage = true;
-      } else if (now - lastScore >= scoreIntervalMs) {
+      noCameraImage = !image;
+      // JPEG変換まで終えてから次の写真を取り込む。重い端末でも画素を何枚も溜めない。
+      if (image && collector.pending === 0 && now - lastScore >= captureScoreMs) {
         lastScore = now;
         const { tex } = image;
         const score = grab.score(tex, image.width, image.height);
@@ -521,15 +520,21 @@ export async function startAr(opts: {
       phase = 'finishing';
       emit(performance.now(), true);
       closeCandidate(picker.finish().map(key));
-      await collector.settled();
-      let frames = collector.sorted();
-      while (frames.length > room && room >= 2) {
-        const { kept, dropped } = thinPairs(frames);
-        dropped.forEach(releaseFrame);
-        frames = kept;
+      try {
+        await collector.settled();
+        let frames = collector.sorted();
+        while (frames.length > room && room >= 2) {
+          const { kept, dropped } = thinPairs(frames);
+          dropped.forEach(releaseFrame);
+          frames = kept;
+        }
+        if (!frames.length && (collector.failures > 0 || noCameraImage)) {
+          throw new Error('ARのカメラ画像を写真にできませんでした。「動画」で撮影できます。');
+        }
+        return frames;
+      } finally {
+        if (!ended) await session.end().catch(() => {});
       }
-      if (!ended) await session.end().catch(() => {});
-      return frames;
     },
     cancel() {
       void collector.discard();

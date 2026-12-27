@@ -111,6 +111,8 @@ export class FrameCollector {
   readonly frames: Frame[] = [];
   /** 変換に失敗した枚数。 */
   failures = 0;
+  /** 読み出しやJPEG変換がまだ終わっていない枚数。 */
+  pending = 0;
   private readonly candidates = new Map<number, { capturedAt: string; bitmap: Promise<ImageBitmap> }>();
   private encoding: Promise<void> = Promise.resolve();
   private discarded = false;
@@ -145,10 +147,18 @@ export class FrameCollector {
 
   /** 選び終えた画像を、順番に写真にする（AR のように、候補を自分で持つ場合に使う）。 */
   add(image: Promise<ImageBitmap>, capturedAt: string, arPose?: ArPose): void {
+    // 変換の順番を待つ間にも読み出しは失敗し得るので、拒否をすぐ受け取る。
+    const ready = image.catch(() => null);
+    this.pending += 1;
     this.encoding = this.encoding.then(async () => {
       let bitmap: ImageBitmap | undefined;
       try {
-        bitmap = await image;
+        const decoded = await ready;
+        if (!decoded) {
+          this.failures += 1;
+          return;
+        }
+        bitmap = decoded;
         if (this.discarded) return;
         const frame = await frameFromVideoFrame(bitmap, capturedAt, this.encode);
         if (arPose) frame.arPose = arPose;
@@ -162,6 +172,7 @@ export class FrameCollector {
         this.failures += 1;
       } finally {
         bitmap?.close();
+        this.pending -= 1;
       }
     });
   }

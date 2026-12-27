@@ -403,11 +403,18 @@ export function CaptureView({
   const stopAr = async () => {
     const ctl = arCtl.current;
     if (!ctl) return;
-    const loaded = await ctl.stop();
-    if (loaded.length === 0) return;
-    const rejected = onAddRef.current(loaded);
-    if (rejected > 0) setNotice(`上限を超えた${rejected}枚は追加しませんでした。`);
-    onReviewRef.current();
+    try {
+      const loaded = await ctl.stop();
+      if (loaded.length === 0) {
+        setNotice('ARの写真がありません。端末が位置を見失っていない状態で、もう一度撮影してください。');
+        return;
+      }
+      const rejected = onAddRef.current(loaded);
+      if (rejected > 0) setNotice(`上限を超えた${rejected}枚は追加しませんでした。`);
+      onReviewRef.current();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'ARの写真を保存できませんでした。');
+    }
   };
 
   // 画面を離れたら AR も閉じる。
